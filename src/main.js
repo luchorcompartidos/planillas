@@ -1,4 +1,6 @@
-// Planillas — Etapa 2b-2a (v0.0.11): compartir planillas de la cuenta con otras personas (invitar por correo, con
+// Planillas — Etapa 3a (v0.0.15): alineación de celdas (horizontal, vertical y ajustar texto), inmovilizar filas y
+// columnas en la Grilla (sheet.frz, sincronizado y con el .xlsx) y zoom de la Grilla y del Reporte (pellizcar, − / +;
+// de cada dispositivo, por planilla). Etapa 2b-2a (v0.0.11): compartir planillas de la cuenta con otras personas (invitar por correo, con
 // «Puede editar» o «Solo puede ver»), «Compartidas conmigo», modo solo lectura y salir de una compartida; datos en nube.js.
 // Etapa 2b-1 (v0.0.10): planillas propias en la nube. Etapa 2a: cuenta opcional con correo y contraseña (la misma de ANote..., ver cuenta.js y cuenta-ui.js),
 // todavía sin nube. Sobre la Etapa 1e: edición más cómoda. Grilla: escribir en la celda misma (segundo toque o doble toque),
@@ -51,7 +53,8 @@ const repScroll = $('rep-scroll');
 // ---------- Modelo ----------
 // sheet = archivo abierto = { id, name, created, updated, rows, cols, cells: { "A1": "texto" },
 //   styles: { "A1": { b, i, fc, bg, ha, bd, nf, … } }, colW: { 0: ancho Excel }, rowH: { 0: alto en puntos },
-//   view: 'tabla' | 'reporte' | 'ficha', vista: { ajustes del Reporte, ver "Configurar vista" } }
+//   view: 'tabla' | 'reporte' | 'ficha', vista: { ajustes del Reporte, ver "Configurar vista" },
+//   frz: { r, c } filas y columnas inmovilizadas en la Grilla (v0.0.15; { r: 0, c: 0 } = ninguna) }
 // (detalle del formato en transfer.js)
 let sheet = null;
 let sel = { r: 0, c: 0 };
@@ -62,6 +65,13 @@ let view = 'tabla';
 let legacyView = 'tabla'; // vista para archivos de antes de la v0.0.5 (sin "view")
 let repPos = null; // posición del reporte al irse a otra vista (para volver al mismo lugar)
 let rec = 1; // fila (índice desde 0) del registro que muestra la Ficha; la fila 0 son los nombres de campo
+// Zoom (v0.0.15): de cada dispositivo y por planilla (no se sincroniza: cada pantalla es distinta). zg = Grilla, zr = Reporte.
+// Se aplica con las variables CSS --zg / --zr (todos los tamaños de la grilla y del reporte las usan): cambiar el zoom
+// no vuelve a dibujar la tabla, por eso el pellizco va fluido también en las tablets.
+const ZOOM_KEY = 'planillas-zoom';
+const ZMIN = 0.5; const ZMAX = 2;
+const ZSTEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+let zg = 1; let zr = 1;
 
 const getCell = (r, c) => sheet.cells[ref(r, c)] || '';
 function setCell(r, c, v) {
@@ -129,7 +139,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) onLea
 // Deshacer la última operación grande (insertar/borrar filas o columnas, borrar registro)
 let undoSnap = null;
 function snapshot() {
-  return JSON.stringify({ rows: sheet.rows, cols: sheet.cols, cells: sheet.cells, styles: sheet.styles, colW: sheet.colW, rowH: sheet.rowH, vista: sheet.vista });
+  return JSON.stringify({ rows: sheet.rows, cols: sheet.cols, cells: sheet.cells, styles: sheet.styles, colW: sheet.colW, rowH: sheet.rowH, vista: sheet.vista, frz: sheet.frz || { r: 0, c: 0 } });
 }
 function withUndo(text, fn) {
   commit();
@@ -143,9 +153,11 @@ function withUndo(text, fn) {
   snack(text, 'Deshacer', () => {
     if (!undoSnap || undoSnap.id !== sheet.id) return;
     delete sheet.vista;
+    const keep = { sel, far };
     Object.assign(sheet, JSON.parse(undoSnap.snap));
     undoSnap = null;
-    save(); refresh();
+    sel = keep.sel; far = keep.far;
+    save(); refresh(); paintSelection();
   });
 }
 
@@ -174,6 +186,9 @@ function shift(axis, at, delta) {
   sheet.cells = byCell(sheet.cells);
   sheet.styles = byCell(sheet.styles);
   if (axis === 'r') sheet.rowH = byIndex(sheet.rowH); else { sheet.colW = byIndex(sheet.colW); shiftVista(move); }
+  // Insertar o borrar dentro de lo inmovilizado lo agranda o achica (como Excel)
+  const fz = sheet.frz && (sheet.frz[axis] | 0);
+  if (fz && at < fz) sheet.frz = { ...sheet.frz, [axis]: Math.max(0, fz + delta) };
   if (delta > 0) { if (axis === 'r') sheet.rows++; else sheet.cols++; }
 }
 const insertRow = (at) => withUndo(`Fila insertada (${at + 1})`, () => { shift('r', at, 1); });
@@ -203,7 +218,7 @@ function cellCss(st, tall) {
     if (HEX.test(st.fc)) s += `color:${st.fc};`;
     if (HEX.test(st.bg)) s += `background:${st.bg};`;
     if (st.fn) s += `font-family:'${String(st.fn).replace(/['"\\<>;&]/g, '')}',system-ui,sans-serif;`;
-    if (st.fs) s += `font-size:${+st.fs}pt;`;
+    if (st.fs) s += `font-size:calc(${+st.fs}pt * var(--zg));`;
     if (st.ha && H_ALIGN[st.ha]) s += `text-align:${H_ALIGN[st.ha]};`;
     if (st.va && V_ALIGN[st.va]) s += `vertical-align:${V_ALIGN[st.va]};`;
     if (st.wr) s += 'white-space:pre-wrap;word-break:break-word;';
@@ -218,32 +233,110 @@ function cellCss(st, tall) {
   return s;
 }
 
+// Medida que sigue al zoom de la Grilla (v0.0.15)
+const zc = (px) => `calc(${px}px * var(--zg))`;
 function render() {
   if (!sheet) return;
   const styles = sheet.styles || {};
   const colW = sheet.colW || {};
   const rowH = sheet.rowH || {};
+  // Filas con «Ajustar texto» en alguna celda: crecen en alto y, sin alineación vertical, van abajo (como Excel)
+  const wrapRows = new Set();
+  for (const [k, st] of Object.entries(styles)) { if (st && st.wr) { const p = parseRef(k); if (p) wrapRows.add(p.r); } }
   const wCss = [];
   let h = '<thead><tr><th class="corner"></th>';
   for (let c = 0; c < sheet.cols; c++) {
     const w = colW[c] != null ? colPx(colW[c]) : 0;
-    wCss[c] = w ? `width:${w}px;min-width:${w}px;max-width:${w}px;` : '';
+    wCss[c] = w ? `width:${zc(w)};min-width:${zc(w)};max-width:${zc(w)};` : '';
     h += `<th data-c="${c}"${w ? ` style="${wCss[c]}"` : ''}>${colName(c)}<span class="rz rz-c" data-rzc="${c}" aria-hidden="true"></span></th>`;
   }
   h += '</tr></thead><tbody>';
   for (let r = 0; r < sheet.rows; r++) {
     const hp = rowH[r] != null ? rowPx(rowH[r]) : 0;
-    const hCss = hp ? `height:${hp}px;max-height:${hp}px;` : '';
+    const hCss = hp ? `height:${zc(hp)};max-height:${zc(hp)};` : '';
     h += `<tr><th data-r="${r}"${hp ? ` style="${hCss}"` : ''}>${r + 1}<span class="rz rz-r" data-rzr="${r}" aria-hidden="true"></span></th>`;
     for (let c = 0; c < sheet.cols; c++) {
       const v = getCell(r, c);
-      const css = wCss[c] + hCss + cellCss(styles[ref(r, c)], !!hp);
+      const css = wCss[c] + hCss + cellCss(styles[ref(r, c)], !!hp || wrapRows.has(r));
       h += `<td data-r="${r}" data-c="${c}"${isNum(v) ? ' class="num"' : ''}${css ? ` style="${css}"` : ''}>${esc(v)}</td>`;
     }
     h += '</tr>';
   }
   grid.innerHTML = h + '</tbody>';
+  applyFreeze();
   paintSelection();
+}
+
+// ---------- Inmovilizar filas y columnas (v0.0.15) ----------
+// sheet.frz = { r, c }: las primeras r filas y c columnas quedan fijas al desplazar (position: sticky). Las medidas
+// salen de la grilla ya dibujada (anchos, altos, «Ajustar texto», zoom) y van a una hoja de estilos propia, así no hay
+// que tocar cada celda. Se vuelve a calcular al dibujar, al cambiar un ancho o un alto y con el zoom.
+let fzStyle = null;
+function frzOf() {
+  const f = sheet && sheet.frz;
+  if (!f) return { r: 0, c: 0 };
+  return { r: Math.max(0, Math.min(f.r | 0, sheet.rows)), c: Math.max(0, Math.min(f.c | 0, sheet.cols)) };
+}
+// Alto de las primeras n filas y ancho de las primeras n columnas (en px de pantalla, con el zoom)
+function frozenSize(F = frzOf()) {
+  const body = grid.tBodies[0]; const head = grid.tHead && grid.tHead.rows[0];
+  if (!body || !head) return { h: 0, w: 0 };
+  let h = 0; let w = 0;
+  for (let r = 0; r < F.r && r < body.rows.length; r++) h += body.rows[r].offsetHeight;
+  for (let c = 0; c < F.c && c + 1 < head.cells.length; c++) w += head.cells[c + 1].offsetWidth;
+  return { h, w };
+}
+function applyFreeze() {
+  if (!fzStyle) { fzStyle = document.createElement('style'); fzStyle.id = 'fz-css'; document.head.appendChild(fzStyle); }
+  const F = sheet ? frzOf() : { r: 0, c: 0 };
+  const body = grid.tBodies[0]; const head = grid.tHead && grid.tHead.rows[0];
+  if ((!F.r && !F.c) || !body || !head) { fzStyle.textContent = ''; return; }
+  const LINE = '2px solid #7E9C8A';
+  let css = '';
+  let left = head.cells[0].offsetWidth;
+  for (let c = 0; c < F.c && c + 1 < head.cells.length; c++) {
+    css += `#grid td[data-c="${c}"],#grid thead th[data-c="${c}"]{position:-webkit-sticky;position:sticky;left:${left}px}`
+      + `#grid td[data-c="${c}"]{z-index:1}#grid thead th[data-c="${c}"]{z-index:6}`
+      + (F.r ? `#grid tbody tr:nth-child(-n+${F.r})>td[data-c="${c}"]{z-index:3}` : '');
+    left += head.cells[c + 1].offsetWidth;
+  }
+  if (F.c) css += `#grid td[data-c="${F.c - 1}"],#grid thead th[data-c="${F.c - 1}"]{border-right:${LINE}}`;
+  let top = grid.tHead.offsetHeight;
+  for (let r = 0; r < F.r && r < body.rows.length; r++) {
+    css += `#grid tbody tr:nth-child(${r + 1})>*{position:-webkit-sticky;position:sticky;top:${top}px}`;
+    top += body.rows[r].offsetHeight;
+  }
+  if (F.r) {
+    css += `#grid tbody tr:nth-child(-n+${F.r})>td{z-index:2}#grid tbody tr:nth-child(-n+${F.r})>th{z-index:3}`
+      + `#grid tbody tr:nth-child(${F.r})>*{border-bottom:${LINE}}`;
+  }
+  fzStyle.textContent = css;
+}
+// Fija las primeras r filas y c columnas (0 y 0 = «Movilizar»)
+function setFreeze(r, c) {
+  commit();
+  if (isRO()) { roNotice(); return; }
+  if (r || c) {
+    // Lo fijo tiene que dejar lugar para desplazar el resto
+    const { h, w } = frozenSize({ r, c });
+    const headH = grid.tHead.offsetHeight; const numW = grid.tHead.rows[0].cells[0].offsetWidth;
+    if (h > (wrap.clientHeight - headH) * 0.75 || w > (wrap.clientWidth - numW) * 0.75) {
+      snack('No entra en la pantalla: elegí menos filas o columnas (o achicá el zoom)');
+      return;
+    }
+  }
+  const before = frzOf();
+  sheet.frz = { r, c };
+  save();
+  applyFreeze();
+  const t = [];
+  if (r) t.push(r === 1 ? 'fila 1' : `filas 1 a ${r}`);
+  if (c) t.push(c === 1 ? 'columna A' : `columnas A a ${colName(c - 1)}`);
+  const id = sheet.id;
+  snack(t.length ? `Inmovilizado: ${t.join(' y ')}` : 'Filas y columnas movilizadas', 'Deshacer', () => {
+    if (!sheet || sheet.id !== id) return;
+    sheet.frz = before; save(); applyFreeze();
+  });
 }
 const cellEl = (r, c) => grid.tBodies[0]?.rows[r]?.cells[c + 1] || null;
 
@@ -290,13 +383,22 @@ function paintSelection() {
 function scrollToSel(t = sel) {
   const td = cellEl(t.r, t.c);
   if (!td) return;
-  const headH = grid.tHead.offsetHeight;
-  const numW = grid.tBodies[0].rows[0].cells[0].offsetWidth;
-  const top = td.offsetTop; const left = td.offsetLeft;
-  if (top - headH < wrap.scrollTop) wrap.scrollTop = top - headH;
-  else if (top + td.offsetHeight > wrap.scrollTop + wrap.clientHeight) wrap.scrollTop = top + td.offsetHeight - wrap.clientHeight;
-  if (left - numW < wrap.scrollLeft) wrap.scrollLeft = left - numW;
-  else if (left + td.offsetWidth > wrap.scrollLeft + wrap.clientWidth) wrap.scrollLeft = left + td.offsetWidth - wrap.clientWidth;
+  // Lo inmovilizado (v0.0.15) siempre se ve: no hace falta desplazar en ese sentido, y tapa lo de abajo/derecha
+  const F = frzOf(); const fz = frozenSize(F);
+  const headH = grid.tHead.offsetHeight + fz.h;
+  const numW = grid.tBodies[0].rows[0].cells[0].offsetWidth + fz.w;
+  const tr = td.parentElement;
+  const hc = grid.tHead.rows[0].cells;
+  const top = tr.offsetTop; let left = hc[0].offsetWidth; // tr y el encabezado no se corren con lo fijo
+  for (let c = 0; c < t.c; c++) left += hc[c + 1].offsetWidth;
+  if (t.r >= F.r) {
+    if (top - headH < wrap.scrollTop) wrap.scrollTop = top - headH;
+    else if (top + tr.offsetHeight > wrap.scrollTop + wrap.clientHeight) wrap.scrollTop = top + tr.offsetHeight - wrap.clientHeight;
+  }
+  if (t.c >= F.c) {
+    if (left - numW < wrap.scrollLeft) wrap.scrollLeft = left - numW;
+    else if (left + td.offsetWidth > wrap.scrollLeft + wrap.clientWidth) wrap.scrollLeft = left + td.offsetWidth - wrap.clientWidth;
+  }
 }
 
 // extend: mueve solo la otra punta del rango (Mayús + flechas, arrastrar); si no, una sola celda.
@@ -335,11 +437,15 @@ function placeEditor() {
   const td = cellEl(sel.r, sel.c);
   if (!td) return;
   const w = Math.max(td.offsetWidth, Math.min(180, wrap.clientWidth - 60));
-  cellEd.style.left = `${grid.offsetLeft + td.offsetLeft}px`;
-  cellEd.style.top = `${grid.offsetTop + td.offsetTop}px`;
+  // Por la posición en pantalla (no offsetTop/offsetLeft): así también va bien en una celda inmovilizada (v0.0.15)
+  const b = wrap.getBoundingClientRect(); const q = td.getBoundingClientRect();
+  cellEd.style.left = `${q.left - b.left - wrap.clientLeft + wrap.scrollLeft}px`;
+  cellEd.style.top = `${q.top - b.top - wrap.clientTop + wrap.scrollTop}px`;
   cellEd.style.width = `${w}px`;
-  cellEd.style.height = `${Math.max(td.offsetHeight, 28)}px`;
-  cellEd.style.textAlign = td.classList.contains('num') && !cellEd.value ? 'right' : 'left';
+  cellEd.style.height = `${Math.max(td.offsetHeight, Math.round(28 * Math.min(1, zg)))}px`;
+  const st = sheet.styles[ref(sel.r, sel.c)];
+  const ha = st && H_ALIGN[st.ha];
+  cellEd.style.textAlign = ha === 'center' || ha === 'right' ? ha : td.classList.contains('num') && !cellEd.value ? 'right' : 'left';
 }
 function startEdit(initial, where = 'cell') {
   if (isRO()) { roNotice(); return; }
@@ -398,6 +504,8 @@ grid.addEventListener('click', (e) => {
   else if (th.dataset.r != null) selectRow(+th.dataset.r);
   if (!isTouch) wrap.focus({ preventScroll: true });
 });
+// Escribiendo en una celda inmovilizada, el cuadro la sigue al desplazar (v0.0.15)
+wrap.addEventListener('scroll', () => { if (editing && !cellEd.hidden && (frzOf().r || frzOf().c)) placeEditor(); }, { passive: true });
 grid.addEventListener('dblclick', (e) => { if (e.target.closest('td') && !editing) startEdit(); });
 // Menú de celda: mantener apretado (celular) o clic derecho (PC), sobre una celda o un encabezado
 let menuAt = 0;
@@ -462,6 +570,11 @@ nameBox.addEventListener('blur', () => { nameBox.value = rectName(); });
 wrap.addEventListener('keydown', (e) => {
   if (editing || e.target !== wrap) return;
   if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'a') { e.preventDefault(); selectAll(); return; }
+  // Ctrl+Mayús+L / E / R: alinear a la izquierda, al centro o a la derecha (como Google Sheets; v0.0.15)
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey) {
+    const a = { l: 'left', e: 'center', r: 'right' }[e.key.toLowerCase()];
+    if (a) { e.preventDefault(); setAlign('ha', a); return; }
+  }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const moves = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
   if (moves[e.key]) {
@@ -535,7 +648,19 @@ function openCellMenu(focus) {
     { label: 'Ancho normal', fn: () => resetSize('c', R.c1, R.c2), disabled: !rangeHas(sheet.colW, R.c1, R.c2) },
     { label: `Borrar columna ${colName(c)}`, fn: () => deleteCol(c), danger: true },
   ];
+  const F = frzOf();
+  const filasN = (n) => (n === 1 ? 'la fila 1' : `las filas 1 a ${n}`);
+  const colsN = (n) => (n === 1 ? 'la columna A' : `las columnas A a ${colName(n - 1)}`);
+  const inmov = [
+    ...(focus === 'celda' && (r > 0 || c > 0) ? [{ label: `Inmovilizar hasta ${ref(r, c)} (${filasN(r + 1)} y ${colsN(c + 1)})`, fn: () => setFreeze(r + 1, c + 1) }] : []),
+    ...(focus === 'fila' && R.r2 > 0 ? [{ label: `Inmovilizar ${filasN(R.r2 + 1)}`, fn: () => setFreeze(R.r2 + 1, 0) }] : []),
+    ...(focus === 'columna' && R.c2 > 0 ? [{ label: `Inmovilizar ${colsN(R.c2 + 1)}`, fn: () => setFreeze(0, R.c2 + 1) }] : []),
+    ...(focus !== 'columna' ? [{ label: 'Inmovilizar la primera fila', fn: () => setFreeze(1, 0), disabled: F.r === 1 && F.c === 0 }] : []),
+    ...(focus !== 'fila' ? [{ label: 'Inmovilizar la primera columna', fn: () => setFreeze(0, 1), disabled: F.r === 0 && F.c === 1 }] : []),
+    ...(F.r || F.c ? [{ label: 'Movilizar filas y columnas', fn: () => setFreeze(0, 0) }] : []),
+  ];
   const celda = [
+    { label: `Alineación y ajustar texto${multi ? ` (${rectName(R)})` : ''}…`, fn: showAlign },
     { label: `Copiar ${rectName(R)}`, fn: () => copySel(false) },
     { label: `Cortar ${rectName(R)}`, fn: () => copySel(true) },
     { label: `Pegar en ${multi ? rectName(R) : ref(r, c)}`, fn: () => pasteSel() },
@@ -543,9 +668,9 @@ function openCellMenu(focus) {
     { label: 'Seleccionar todo', fn: selectAll },
     { label: r >= 1 ? `Ver fila ${r + 1} como ficha` : 'Ver como ficha', fn: () => setView('ficha') },
   ];
-  const items = focus === 'columna' ? [...col, '-', ...celda, '-', ...fila]
-    : focus === 'fila' ? [...fila, '-', ...celda, '-', ...col]
-      : [...celda, '-', ...fila, '-', ...col];
+  const items = focus === 'columna' ? [...col, '-', ...inmov, '-', ...celda, '-', ...fila]
+    : focus === 'fila' ? [...fila, '-', ...inmov, '-', ...celda, '-', ...col]
+      : [...celda, '-', ...inmov, '-', ...fila, '-', ...col];
   const what = focus === 'columna' ? (nC > 1 ? `Columnas ${colName(R.c1)}:${colName(R.c2)}` : `Columna ${colName(c)}`)
     : focus === 'fila' ? (nR > 1 ? `Filas ${R.r1 + 1}:${R.r2 + 1}` : `Fila ${r + 1}`) : multi ? `Rango ${rectName(R)}` : `Celda ${ref(r, c)}`;
   showMenu(what, items);
@@ -613,7 +738,7 @@ function fitWidth(c) {
     const lines = String(sheet.cells[k]).split('\n');
     for (const l of lines) max = Math.max(max, measureCtx.measureText(l).width);
   }
-  return max ? Math.ceil(max) + 16 : null;
+  return max ? Math.ceil(max / zg) + 16 : null; // la fuente medida tiene el zoom: se saca
 }
 function autoFit(a, b) {
   commit();
@@ -644,12 +769,14 @@ grid.addEventListener('pointermove', (e) => {
   if (!rz.moved && Math.abs(d) < 4) return;
   if (!rz.moved) { rz.moved = true; document.body.classList.add('resizing'); document.body.classList.toggle('rz-fila', rz.axis === 'r'); }
   e.preventDefault();
-  rz.px = Math.max(rz.axis === 'c' ? MIN_W : MIN_H, Math.min(MAX_PX, Math.round(rz.px0 + d)));
+  rz.px = Math.max((rz.axis === 'c' ? MIN_W : MIN_H) * zg, Math.min(MAX_PX * zg, Math.round(rz.px0 + d))); // en pantalla (con el zoom)
   if (!rz.raf) {
     rz.raf = requestAnimationFrame(() => {
       if (!rz) return;
       rz.raf = 0;
       if (rz.axis === 'c') applyColPx(rz.i, rz.px); else applyRowPx(rz.i, rz.px);
+      const F = frzOf();
+      if ((rz.axis === 'c' && rz.i < F.c) || (rz.axis === 'r' && rz.i < F.r)) applyFreeze();
     });
   }
 });
@@ -666,7 +793,8 @@ function rzEnd() {
     const whole = x.axis === 'c' ? R.r1 === 0 && R.r2 === sheet.rows - 1 && x.i >= R.c1 && x.i <= R.c2
       : R.c1 === 0 && R.c2 === sheet.cols - 1 && x.i >= R.r1 && x.i <= R.r2;
     const a = whole ? (x.axis === 'c' ? R.c1 : R.r1) : x.i; const b = whole ? (x.axis === 'c' ? R.c2 : R.r2) : x.i;
-    sizeChange(`${x.axis === 'c' ? 'Ancho' : 'Alto'} de ${sizeLabel(x.axis, a, b)}: ${x.px} px`, () => setSizes(x.axis, a, b, x.px));
+    const px = Math.round(x.px / zg); // sin el zoom (lo que se guarda)
+    sizeChange(`${x.axis === 'c' ? 'Ancho' : 'Alto'} de ${sizeLabel(x.axis, a, b)}: ${px} px`, () => setSizes(x.axis, a, b, px));
     paintSelection();
     lastRzTap = null;
     return;
@@ -703,7 +831,8 @@ function dragTo(x, y) {
 function dragScroll() {
   if (!drag || !drag.active) return;
   const b = wrap.getBoundingClientRect(); const E = 36;
-  const headH = grid.tHead.offsetHeight; const numW = grid.tBodies[0].rows[0].cells[0].offsetWidth;
+  const fz = frozenSize();
+  const headH = grid.tHead.offsetHeight + fz.h; const numW = grid.tBodies[0].rows[0].cells[0].offsetWidth + fz.w;
   let dx = 0; let dy = 0;
   if (drag.y > b.bottom - E) dy = Math.min(E, drag.y - (b.bottom - E)) / 2;
   else if (drag.y < b.top + headH + E / 2) dy = -Math.min(E, b.top + headH + E / 2 - drag.y) / 2;
@@ -878,6 +1007,183 @@ document.addEventListener('paste', (e) => {
   pasteSel(e.clipboardData.getData('text/plain'));
 });
 
+// ---------- Alineación de celdas (v0.0.15) ----------
+// Horizontal (automática / izquierda / centro / derecha), vertical (arriba / medio / abajo) y «Ajustar texto», sobre la
+// celda o el rango elegido. Usa las mismas claves del formato importado (styles[k].ha, va, wr): se ve en la grilla, se
+// sincroniza por celda (Yjs) y va y viene con el .xlsx. Vertical «Abajo» = sin va (lo de fábrica de Excel).
+// Panel: hoja inferior que queda abierta (se ve la grilla arriba) hasta tocar afuera o «Listo».
+const AL_H = [['', 'Auto'], ['left', 'Izquierda'], ['center', 'Centro'], ['right', 'Derecha']];
+const AL_V = [['top', 'Arriba'], ['middle', 'Medio'], ['', 'Abajo']];
+const AL_TXT = { left: 'a la izquierda', center: 'al centro', right: 'a la derecha', '': 'automática', top: 'arriba', middle: 'al medio' };
+// Iconos chicos (líneas de texto en un cuadro), sin imágenes
+function alIcon(kind) {
+  const L = (x1, y, x2) => `<line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}"/>`;
+  const svg = (inner) => `<svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">${inner}</svg>`;
+  if (kind === 'left') return svg(L(3, 5, 17) + L(3, 10, 12) + L(3, 15, 15));
+  if (kind === 'center') return svg(L(3, 5, 17) + L(6, 10, 14) + L(4, 15, 16));
+  if (kind === 'right') return svg(L(3, 5, 17) + L(8, 10, 17) + L(5, 15, 17));
+  if (kind === 'auto') return svg(L(3, 5, 12) + L(3, 10, 9) + L(11, 15, 17));
+  const box = '<rect x="2.5" y="2.5" width="15" height="15" rx="2" stroke-width="1.4"/>';
+  if (kind === 'top') return svg(box + L(6, 6.5, 14));
+  if (kind === 'middle') return svg(box + L(6, 10, 14));
+  if (kind === 'bottom') return svg(box + L(6, 13.5, 14));
+  return svg(L(3, 5, 17) + '<path d="M3 10h11a3 3 0 0 1 0 6h-3"/><path d="M12.5 14l-2 2 2 2"/>' + L(3, 15, 7)); // ajustar texto
+}
+// Celdas del rango elegido (las filas/columnas enteras, hasta el tamaño de la grilla)
+function eachInRect(fn) {
+  const R = rect();
+  for (let r = R.r1; r <= Math.min(R.r2, sheet.rows - 1); r++) for (let c = R.c1; c <= Math.min(R.c2, sheet.cols - 1); c++) fn(ref(r, c));
+}
+function setStyleKey(k, key, val) {
+  const st = { ...(sheet.styles[k] || {}) };
+  if (val) st[key] = val; else delete st[key];
+  if (Object.keys(st).length) sheet.styles[k] = st; else delete sheet.styles[k];
+}
+// key: 'ha' | 'va' | 'wr'; para 'wr', val = true/false
+function setAlign(key, val) {
+  commit();
+  if (isRO()) { roNotice(); return; }
+  const R = rect(); const keep = { sel, far };
+  const what = key === 'wr' ? (val ? 'Ajustar texto' : 'Sin ajustar texto') : key === 'ha' ? `Alineado ${AL_TXT[val]}` : `Alineado ${val ? AL_TXT[val] : 'abajo'}`;
+  withUndo(`${what} (${rectName(R)})`, () => { eachInRect((k) => setStyleKey(k, key, key === 'wr' ? (val ? 1 : 0) : val)); });
+  sel = keep.sel; far = keep.far; paintSelection();
+  if (alignOpen) drawAlign();
+}
+let alignOpen = false;
+function showAlign() {
+  commit();
+  if (isRO()) { roNotice(); return; }
+  alignOpen = true;
+  drawAlign();
+  $('menu').hidden = false; scrim.hidden = false;
+}
+function drawAlign() {
+  const st = sheet.styles[ref(sel.r, sel.c)] || {};
+  const ha = H_ALIGN[st.ha] && ['left', 'center', 'right'].includes(st.ha) ? st.ha : st.ha ? null : ''; // null = otra (importada)
+  const va = st.va === 'center' ? 'middle' : st.va === 'top' || st.va === 'middle' ? st.va : '';
+  let allWrap = true;
+  eachInRect((k) => { if (!(sheet.styles[k] && sheet.styles[k].wr)) allWrap = false; });
+  const seg = (key, opts, cur) => `<div class="al-seg" role="group">${opts.map(([v, l]) => `<button type="button" class="al-b${v === cur ? ' on' : ''}" data-k="${key}" data-v="${v}" aria-pressed="${v === cur}">`
+    + `${alIcon(v || (key === 'ha' ? 'auto' : 'bottom'))}<small>${l}</small></button>`).join('')}</div>`;
+  $('menu-title').textContent = `Alineación de ${rectName()}`;
+  $('menu-items').innerHTML = `<div class="al-panel">`
+    + `<div class="al-lbl">Horizontal</div>${seg('ha', AL_H, ha)}`
+    + `<div class="al-lbl">Vertical</div>${seg('va', AL_V, va)}`
+    + `<button type="button" class="al-wrap${allWrap ? ' on' : ''}" data-k="wr" aria-pressed="${allWrap}">${alIcon('wrap')}<span>Ajustar texto</span><b>${allWrap ? 'Sí' : 'No'}</b></button>`
+    + `<p class="al-nota">«Auto»: los números a la derecha y el texto a la izquierda. Con «Ajustar texto», la fila crece para mostrar todo.</p>`
+    + `<div class="al-fin"><button type="button" class="text-btn" data-k="ok">Listo</button></div></div>`;
+}
+$('menu-items').addEventListener('click', (e) => {
+  if (!alignOpen) return;
+  const b = e.target.closest('[data-k]');
+  if (!b) return;
+  if (b.dataset.k === 'ok') { closeMenu(); return; }
+  if (b.dataset.k === 'wr') setAlign('wr', !b.classList.contains('on'));
+  else setAlign(b.dataset.k, b.dataset.v);
+});
+
+// ---------- Zoom de la Grilla y del Reporte (v0.0.15) ----------
+// Pellizcar con dos dedos, Ctrl + rueda del mouse (o pellizco del touchpad) y los botones − / + de la barra de vistas
+// (tocar el porcentaje vuelve a 100 %). El punto que está entre los dedos (o el centro, con los botones) queda en el
+// mismo lugar de la pantalla, así no se pierde lo que se estaba mirando.
+const clampZ = (z) => Math.round(Math.max(ZMIN, Math.min(ZMAX, z)) * 100) / 100;
+function zoomAll() { try { return JSON.parse(localStorage.getItem(ZOOM_KEY)) || {}; } catch { return {}; } }
+function loadZoom() {
+  const z = (sheet && zoomAll()[sheet.id]) || {};
+  zg = clampZ(z.g || 1); zr = clampZ(z.r || 1);
+  wrap.style.setProperty('--zg', zg);
+  reporte.style.setProperty('--zr', zr);
+}
+function saveZoom() {
+  if (!sheet) return;
+  const all = zoomAll(); const cur = {};
+  if (zg !== 1) cur.g = zg;
+  if (zr !== 1) cur.r = zr;
+  if (cur.g || cur.r) all[sheet.id] = cur; else delete all[sheet.id];
+  try { localStorage.setItem(ZOOM_KEY, JSON.stringify(all)); } catch { /* nada */ }
+}
+const zoomKind = () => (view === 'tabla' ? 'g' : view === 'reporte' ? 'r' : null);
+const zoomNow = () => (zoomKind() === 'g' ? zg : zr);
+function setZoom(z, cx, cy, { keep = true } = {}) {
+  const k = zoomKind();
+  if (!k || !sheet) return;
+  const box = k === 'g' ? wrap : repScroll;
+  const z0 = k === 'g' ? zg : zr;
+  z = clampZ(z);
+  if (z === z0) { paintZoom(); return; }
+  if (cx == null) { cx = box.clientWidth / 2; cy = box.clientHeight / 2; }
+  const ax = box.scrollLeft + cx; const ay = box.scrollTop + cy;
+  if (k === 'g') { zg = z; wrap.style.setProperty('--zg', z); } else { zr = z; reporte.style.setProperty('--zr', z); }
+  const f = z / z0;
+  box.scrollLeft = Math.max(0, ax * f - cx); box.scrollTop = Math.max(0, ay * f - cy);
+  if (k === 'g') { applyFreeze(); if (editing && !cellEd.hidden) placeEditor(); }
+  paintZoom();
+  if (keep) saveZoom();
+}
+function paintZoom() {
+  const k = zoomKind();
+  const box = $('zoom');
+  box.classList.toggle('off', !k);
+  const z = zoomNow();
+  $('z-pct').textContent = `${Math.round(z * 100)} %`;
+  $('z-pct').classList.toggle('cien', z === 1);
+  $('z-out').disabled = !k || z <= ZMIN;
+  $('z-in').disabled = !k || z >= ZMAX;
+}
+const zoomStep = (dir) => {
+  const z = zoomNow();
+  const next = dir > 0 ? ZSTEPS.find((x) => x > z + 0.001) : [...ZSTEPS].reverse().find((x) => x < z - 0.001);
+  setZoom(next ?? (dir > 0 ? ZMAX : ZMIN));
+};
+tool('z-out', () => zoomStep(-1));
+tool('z-in', () => zoomStep(1));
+tool('z-pct', () => { setZoom(1); snack('Zoom: 100 %'); });
+function pinchable(box) {
+  let p = null;
+  const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY) || 1;
+  const end = () => {
+    if (!p) return;
+    if (p.raf) cancelAnimationFrame(p.raf);
+    const n = p.next; p = null;
+    if (n) setZoom(n.z, n.cx, n.cy);
+    saveZoom();
+  };
+  box.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 2 || !zoomKind()) { if (e.touches.length > 2) end(); return; }
+    if (editing) commit();
+    p = { d0: dist(e.touches), z0: zoomNow(), raf: 0, next: null };
+  }, { passive: true });
+  box.addEventListener('touchmove', (e) => {
+    if (!p) return;
+    if (e.touches.length !== 2) { end(); return; }
+    if (e.cancelable) e.preventDefault(); // que no se mueva ni se agrande la página entera
+    const b = box.getBoundingClientRect();
+    p.next = {
+      z: (p.z0 * dist(e.touches)) / p.d0,
+      cx: (e.touches[0].clientX + e.touches[1].clientX) / 2 - b.left,
+      cy: (e.touches[0].clientY + e.touches[1].clientY) / 2 - b.top,
+    };
+    if (!p.raf) {
+      p.raf = requestAnimationFrame(() => {
+        if (!p) return;
+        p.raf = 0;
+        if (p.next) setZoom(p.next.z, p.next.cx, p.next.cy, { keep: false });
+      });
+    }
+  }, { passive: false });
+  box.addEventListener('touchend', (e) => { if (p && e.touches.length < 2) end(); });
+  box.addEventListener('touchcancel', end);
+  // PC: Ctrl + rueda (el pellizco del touchpad llega igual)
+  box.addEventListener('wheel', (e) => {
+    if (!e.ctrlKey || !zoomKind()) return;
+    e.preventDefault();
+    const b = box.getBoundingClientRect();
+    setZoom(zoomNow() * Math.exp(-Math.max(-60, Math.min(60, e.deltaY)) / 250), e.clientX - b.left, e.clientY - b.top);
+  }, { passive: false });
+}
+pinchable(wrap);
+pinchable(repScroll);
+
 // ---------- Vista Ficha ----------
 function fieldCount() {
   const { mc } = lastUsed();
@@ -994,6 +1300,7 @@ function applyView() {
   ficha.hidden = !f; $('ficha-bar').hidden = !f;
   wrap.hidden = !t; $('formula-bar').hidden = !t; $('grid-bar').hidden = !t;
   reporte.hidden = !p;
+  paintZoom();
   document.querySelectorAll('#viewbar .vb').forEach((b) => {
     const on = b.dataset.v === view;
     b.classList.toggle('on', on);
@@ -1635,6 +1942,7 @@ async function openFile(f) {
   if (view === 'tabla') commit();
   if (document.activeElement && focusedField() != null) document.activeElement.blur();
   view = VIEWS.includes(sheet.view) ? sheet.view : legacyView;
+  loadZoom();
   try { localStorage.setItem(LAST_KEY, f.id); } catch { /* nada */ }
   setTitle();
   wrap.scrollTop = 0; wrap.scrollLeft = 0;
@@ -1837,6 +2145,7 @@ async function importFiles(list) {
           cells: x.cells, styles: x.styles, colW: x.colW, rowH: x.rowH,
           rows: Math.max(x.rows, MIN_ROWS), cols: Math.max(x.cols, MIN_COLS), view: 'reporte',
         });
+        if (x.frz) f.frz = x.frz;
         await addFile(f);
         created.push(f);
         big = Math.max(big, f.rows * f.cols);
@@ -1901,6 +2210,7 @@ async function firstFile() {
 // ---------- Menú inferior, diálogos y aviso ----------
 const scrim = $('scrim');
 function showMenu(title, items) {
+  alignOpen = false;
   $('menu-title').textContent = title;
   const box = $('menu-items');
   box.innerHTML = '';
@@ -1916,7 +2226,7 @@ function showMenu(title, items) {
   });
   $('menu').hidden = false; scrim.hidden = false;
 }
-function closeMenu() { $('menu').hidden = true; if ($('dialog').hidden) scrim.hidden = true; }
+function closeMenu() { $('menu').hidden = true; alignOpen = false; if ($('dialog').hidden) scrim.hidden = true; }
 
 let dialogDone = null;
 function openDialog(title, html, buttons) {
@@ -1971,6 +2281,9 @@ function snack(text, actionLabel, onAction) {
     btn.textContent = actionLabel;
     btn.onclick = () => { s.classList.remove('show'); onAction(); };
   }
+  // Con la hoja inferior abierta (por ejemplo, el panel de alineación), el aviso va arriba de ella y no la tapa (v0.0.15)
+  const m = $('menu');
+  s.style.bottom = m.hidden ? '' : `${Math.round(m.offsetHeight) + 12}px`;
   s.classList.add('show');
   clearTimeout(snack.t);
   snack.t = setTimeout(() => s.classList.remove('show'), actionLabel ? 6000 : 2600);
@@ -1982,7 +2295,7 @@ function showVersion() {
   const r = release;
   const dev = deviceInfo();
   openDialog(`Planillas v${APP_VERSION}`, `
-    <p>${isNative ? 'App Android' : 'Versión web'} · prueba de concepto (Etapa 2c-1)</p>
+    <p>${isNative ? 'App Android' : 'Versión web'} · prueba de concepto (Etapa 3a)</p>
     <p>Fecha de la versión: ${r && r.tag === `v${APP_VERSION}` ? esc(formatDate(r.fileDate)) : 'sin datos'}</p>
     ${r && isNewer(r.tag) ? `<p><b>Hay una versión nueva: ${esc(r.tag)}</b></p>` : ''}
     ${dev ? `<p>Equipo: ${esc(dev)}</p>` : ''}

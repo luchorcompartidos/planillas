@@ -77,5 +77,24 @@ const u1 = HY.newDoc(); const u2 = HY.newDoc();
 HY.merge(u1, HY.stateBytes(A)); HY.merge(u1, HY.stateBytes(B)); HY.merge(u2, HY.stateBytes(B)); HY.merge(u2, HY.stateBytes(A));
 check('orden de llegada distinto: mismo resultado', canon(HY.toFile(u1)) === canon(HY.toFile(u2)));
 
+// Etapa 3a (v0.0.15): inmovilizar (frz) y alineación se sincronizan; «Movilizar» ({ r: 0, c: 0 }) también llega
+{
+  const P = HY.newDoc(); HY.applyFile(P, { ...base, frz: { r: 1, c: 1 } });
+  const Q = viaCloud(P);
+  check('frz baja igual', canon(HY.toFile(Q).frz) === '{"c":1,"r":1}');
+  const fq = HY.toFile(Q); const fq2 = { ...clone(fq), frz: { r: 0, c: 0 }, styles: { ...clone(fq.styles), B2: { ha: 'center', va: 'top', wr: 1 } } };
+  HY.applyFile(Q, fq2, fq);
+  const fp = HY.toFile(P);
+  HY.applyFile(P, { ...fp, cells: { ...fp.cells, D9: 'otro' } }, fp); // P cambia otra cosa a la vez
+  sync(P, Q);
+  const rp = HY.toFile(P);
+  check('Movilizar en Q llega a P', canon(rp.frz) === '{"c":0,"r":0}', canon(rp.frz));
+  check('alineación de Q y celda de P quedan las dos', rp.styles.B2.ha === 'center' && rp.styles.B2.wr === 1 && rp.cells.D9 === 'otro');
+  // Un dispositivo con la v0.0.14 (archivo sin frz) no lo borra
+  const R = viaCloud(P); const fr0 = HY.toFile(R); const fr1 = { ...clone(fr0) }; delete fr1.frz;
+  HY.applyFile(R, { ...fr1, cells: { ...fr1.cells, A1: 'x' } }, { ...fr1 });
+  check('sin frz en el archivo (v0.0.14) no se borra lo inmovilizado', canon(HY.toFile(R).frz) === '{"c":0,"r":0}');
+}
+
 console.log(mal ? `${mal} MAL` : 'todo OK');
 process.exit(mal ? 1 : 0);

@@ -3,7 +3,8 @@
 // Archivo = { id, name, created, updated, rows, cols,
 //   cells:  { "A1": "texto" },                 lo que se ve (números con punto o coma, fechas dd/mm/aaaa)
 //   styles: { "A1": { b, i, u, s, fc, bg, fn, fs, ha, va, wr, bd: { t, r, b, l: { st, c } }, nf } },
-//   colW:   { 0: ancho en caracteres de Excel },  rowH: { 0: alto en puntos } }
+//   colW:   { 0: ancho en caracteres de Excel },  rowH: { 0: alto en puntos },
+//   frz:    { r, c } filas y columnas inmovilizadas (v0.0.15; se lee y se escribe en views de la hoja) }
 import { parseRef, ref, NUM_RE } from './refs.js';
 
 export const MAX_ROWS = 10000;
@@ -189,7 +190,6 @@ export function lostMessages(lost) {
   add(lost.rich, '1 celda con varios formatos dentro del texto: queda un solo formato.', '# celdas con varios formatos dentro del texto: queda un solo formato.');
   add(lost.hiddenRows, '1 fila oculta: ahora se ve.', '# filas ocultas: ahora se ven.');
   add(lost.hiddenCols, '1 columna oculta: ahora se ve.', '# columnas ocultas: ahora se ven.');
-  add(lost.frozen, 'Filas o columnas inmovilizadas: no se importan.', 'Filas o columnas inmovilizadas: no se importan.');
   add(lost.patterns + lost.gradients, '1 relleno con trama o degradé: quedó como color liso.', '# rellenos con trama o degradé: quedaron como color liso.');
   add(lost.rotation, '1 celda con texto girado o con sangría: quedó derecho.', '# celdas con texto girado o con sangría: quedaron derechas.');
   add(lost.diagonal, '1 borde diagonal: no se importa.', '# bordes diagonales: no se importan.');
@@ -309,7 +309,12 @@ function readSheet(ws, name, lost) {
   try { lost.images += ws.getImages().length; } catch { /* sin imágenes */ }
   lost.condFormats += (ws.conditionalFormattings || []).length;
   if (Object.keys(ws.dataValidations?.model || {}).length) lost.validations++;
-  if ((ws.views || []).some((v) => v.state === 'frozen')) lost.frozen++;
+  // Filas y columnas inmovilizadas (v0.0.15): xSplit = columnas, ySplit = filas
+  const fv = (ws.views || []).find((v) => v && v.state === 'frozen');
+  if (fv) {
+    const fr = Math.max(0, Math.min(Math.round(+fv.ySplit || 0), 1000)); const fc = Math.max(0, Math.min(Math.round(+fv.xSplit || 0), MAX_COLS));
+    if (fr || fc) file.frz = { r: fr, c: fc };
+  }
   file.rows = mr + 1;
   file.cols = mc + 1;
   return file;
@@ -369,6 +374,11 @@ export async function toXlsx(file) {
       for (const [s, side] of Object.entries(SIDES)) if (st.bd[s]) border[side] = { style: st.bd[s].st, color: argb(st.bd[s].c || '#000000') };
       cell.border = border;
     }
+  }
+  const fz = file.frz || {};
+  if (fz.r > 0 || fz.c > 0) {
+    const xs = Math.max(0, fz.c | 0); const ys = Math.max(0, fz.r | 0);
+    ws.views = [{ state: 'frozen', xSplit: xs, ySplit: ys, topLeftCell: ref(ys, xs), activeCell: 'A1' }];
   }
   const buf = await wb.xlsx.writeBuffer();
   return new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });

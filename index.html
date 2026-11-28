@@ -24,6 +24,11 @@
       <button class="vb" data-v="reporte" role="tab" type="button" aria-label="Vista Reporte (tabla presentable)">Reporte</button>
       <button class="vb" data-v="ficha" role="tab" type="button" aria-label="Vista Ficha (un registro por pantalla)">Ficha</button>
       <button class="vb" data-v="tabla" role="tab" type="button" aria-label="Vista Grilla (como Excel)">Grilla</button>
+      <div class="zoom" id="zoom" role="group" aria-label="Zoom de la vista (también se puede pellizcar)">
+        <button class="zb" id="z-out" type="button" aria-label="Alejar">−</button>
+        <button class="zb zp" id="z-pct" type="button" aria-label="Zoom (tocar: volver a 100 %)">100 %</button>
+        <button class="zb" id="z-in" type="button" aria-label="Acercar">+</button>
+      </div>
     </nav>
     <div class="update-banner inv-banner" id="invites-banner" hidden>
       <span id="invites-text"></span>
