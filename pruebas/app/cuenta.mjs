@@ -117,7 +117,7 @@ await tap('#btn-files');
 check('Mis planillas: dice la sesión', (await txt('#files-note')).includes(`Sesión: ${MAIL}`));
 await tap('#files-close');
 await tap('#btn-version');
-check('Versión: dice la cuenta y la Etapa 2b-1', (await txt('#dialog-body')).includes(`sesión iniciada (${MAIL})`) && (await txt('#dialog-body')).includes('Etapa 2b-1'));
+check('Versión: dice la cuenta y la etapa', (await txt('#dialog-body')).includes(`sesión iniciada (${MAIL})`) && /prueba de concepto \(Etapa [0-9a-z-]+\)/.test(await txt('#dialog-body')));
 await page.tap('#dialog-actions .text-btn'); await wait(200);
 
 // 7. Recargar: la sesión sigue

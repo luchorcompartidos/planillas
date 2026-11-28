@@ -17,6 +17,15 @@ export function initNative({ onBack }) {
   safe(Keyboard.addListener('keyboardWillHide', () => document.documentElement.classList.remove('kb-open')));
 }
 
+// App Links (v0.0.13): el link https://luchorcompartidos.github.io/planillas/#/planilla/… tocado en otra app abre el
+// APK. Con la app cerrada llega en getLaunchUrl(); con la app abierta, en appUrlOpen (MainActivity es singleTask).
+export function onAppLink(cb) {
+  if (!isNative) return;
+  const take = (url) => { if (url && /\/planillas\b/.test(url)) { try { cb(url); } catch (e) { console.warn('Link', e); } } };
+  safe(App.addListener('appUrlOpen', (e) => take(e?.url)));
+  try { App.getLaunchUrl().then((r) => take(r?.url)).catch(() => {}); } catch { /* nada */ }
+}
+
 export function setStatusBar(hexColor, dark) {
   if (!isNative) return;
   safe(StatusBar.setStyle({ style: dark ? Style.Dark : Style.Light }));

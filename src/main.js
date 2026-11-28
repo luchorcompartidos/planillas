@@ -21,7 +21,7 @@
 import './styles.css';
 import { APP_VERSION, CHANGELOG_URL, getLatestRelease, isNewer, formatDate } from './version.js';
 import {
-  initNative, isNative, setStatusBar, minimizeApp, deviceInfo, deliverFile, clipboardWrite, clipboardRead, canShareText, shareText,
+  initNative, isNative, setStatusBar, minimizeApp, deviceInfo, deliverFile, clipboardWrite, clipboardRead, canShareText, shareText, onAppLink,
 } from './native.js';
 import { colName, parseRef, ref, isNum } from './refs.js';
 import { initCuenta, cuentaUser, nubeInfo, nubeAdopt, nubeIsAccount, nubeMod, openAccount } from './cuenta-ui.js';
@@ -1982,7 +1982,7 @@ function showVersion() {
   const r = release;
   const dev = deviceInfo();
   openDialog(`Planillas v${APP_VERSION}`, `
-    <p>${isNative ? 'App Android' : 'Versión web'} · prueba de concepto (Etapa 2b-1)</p>
+    <p>${isNative ? 'App Android' : 'Versión web'} · prueba de concepto (Etapa 2b-2b-2)</p>
     <p>Fecha de la versión: ${r && r.tag === `v${APP_VERSION}` ? esc(formatDate(r.fileDate)) : 'sin datos'}</p>
     ${r && isNewer(r.tag) ? `<p><b>Hay una versión nueva: ${esc(r.tag)}</b></p>` : ''}
     ${dev ? `<p>Equipo: ${esc(dev)}</p>` : ''}
@@ -2314,14 +2314,29 @@ const LINK_KEY = 'planillas-link';
 const ASKED_KEY = 'planillas-pedidos';
 const lsJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const lsPut = (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch { /* nada */ } };
-function takeHashLink() {
-  const m = /^#\/planilla\/([^?&/]+)(?:\?o=([^&]+))?/.exec(location.hash || '');
-  if (!m) return;
-  try { history.replaceState(null, '', location.pathname + location.search); } catch { /* nada */ }
-  lsPut(LINK_KEY, { id: decodeURIComponent(m[1]), owner: m[2] ? decodeURIComponent(m[2]) : '', at: Date.now() });
+// Lee el link de un hash (`#/planilla/{id}?o=…`) y lo deja en `planillas-link`. Sin hash: el de la barra de direcciones (web).
+function takeHashLink(hash) {
+  const fromBar = hash == null;
+  const m = /^#\/planilla\/([^?&/]+)(?:\?o=([^&]+))?/.exec((fromBar ? location.hash : hash) || '');
+  if (!m) return false;
+  if (fromBar) { try { history.replaceState(null, '', location.pathname + location.search); } catch { /* nada */ } }
+  let id = m[1]; let owner = m[2] || '';
+  try { id = decodeURIComponent(id); owner = decodeURIComponent(owner); } catch { /* queda como vino */ }
+  lsPut(LINK_KEY, { id, owner, at: Date.now() });
+  return true;
 }
 takeHashLink();
 window.addEventListener('hashchange', () => { takeHashLink(); handleLink(); });
+// En el APK (App Links, v0.0.13): el link llega entero desde Android (al abrir la app o con la app abierta).
+// El mismo link repetido en pocos segundos (arranque + appUrlOpen) se toma una sola vez.
+let lastAppLink = { url: '', at: 0 };
+onAppLink((url) => {
+  if (url === lastAppLink.url && Date.now() - lastAppLink.at < 2000) return;
+  lastAppLink = { url, at: Date.now() };
+  const i = url.indexOf('#');
+  // Sin `#/planilla/…` (por ejemplo «Continuar» de un correo de la cuenta): solo se abre la app
+  if (i >= 0 && takeHashLink(url.slice(i))) handleLink();
+});
 let linkBusy = false;
 async function handleLink() {
   const L = lsJson(LINK_KEY, null);
