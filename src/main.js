@@ -1,4 +1,10 @@
-// Planillas — v0.0.17: «Inmovilizar la fila 1 y la columna A» juntas desde cualquier celda (también A1).
+// Planillas — Etapa 4a (v0.0.18): fórmulas (motor propio en formulas.js: texto que empieza con «=», nombres en castellano
+// y «;», referencias y rangos, recálculo, errores; funciones de texto, numéricas y lógicas; botón «fx» con la lista),
+// formatos de número/fecha/moneda (nf, formato.js) a la vista, panel «Formato de celda» (negrita, cursiva, subrayado,
+// tachado, colores de texto y de relleno, formato de número; Ctrl+B/I/U) y el Reporte respeta la alineación horizontal,
+// «Ajustar texto», negrita/cursiva y los colores de cada celda. Al insertar/borrar filas o columnas y al copiar y pegar
+// se ajustan las referencias de las fórmulas.
+// v0.0.17: «Inmovilizar la fila 1 y la columna A» juntas desde cualquier celda (también A1).
 // Etapa 3b (v0.0.16): Reporte con ancho de columnas (vista.anchos: arrastrar el borde del título o desde
 // Configurar vista, con «Ajustar al contenido»), «Ajustar texto» por columna (vista.ajustar), ventanita con el valor
 // completo al tocar un texto cortado, encabezado de 1 a 5 filas en niveles (vista.niveles: celdas iguales vecinas
@@ -31,6 +37,8 @@ import {
   initNative, isNative, setStatusBar, minimizeApp, deviceInfo, deliverFile, clipboardWrite, clipboardRead, canShareText, shareText, onAppLink,
 } from './native.js';
 import { colName, parseRef, ref, isNum } from './refs.js';
+import { makeCalc, isFormula, displayValue, valueText, shiftRefs, offsetRefs, FUNCS, FErr } from './formulas.js';
+import { formatRaw, formatNumber } from './formato.js';
 import { initCuenta, cuentaUser, nubeInfo, nubeAdopt, nubeIsAccount, nubeMod, openAccount } from './cuenta-ui.js';
 import { importAny, ImportError, toXlsx, toCsv, safeName, toNumber, toDate } from './transfer.js';
 import {
@@ -84,6 +92,29 @@ function setCell(r, c, v) {
   if (v === '' || v == null) delete sheet.cells[k]; else sheet.cells[k] = v;
   save();
 }
+// ---------- Fórmulas y formatos (v0.0.18) ----------
+// sheet.cells guarda lo escrito (también «=SUMA(A1:A3)»); el resultado se calcula con makeCalc (una vez por cambio).
+let calc = null; let calcGen = 0; let calcAt = -1;
+function calcNow() {
+  if (!calc || calc.cells !== sheet.cells || calcAt !== calcGen) { calc = makeCalc(sheet.cells); calcAt = calcGen; }
+  return calc;
+}
+const resultAt = (r, c) => calcNow().get(ref(r, c));
+// Valor «lógico» como texto (Reporte, Ficha, buscador, totales): lo escrito o el resultado de la fórmula, sin formato
+function val(r, c) { const raw = getCell(r, c); return isFormula(raw) ? valueText(resultAt(r, c)) : raw; }
+// Lo que se ve: el resultado de la fórmula y el formato de número/fecha/moneda (styles.nf), si tiene
+function shown(r, c) {
+  const k = ref(r, c); const raw = sheet.cells[k] || '';
+  const st = sheet.styles && sheet.styles[k]; const nf = st && st.nf;
+  if (isFormula(raw)) return displayValue(calcNow().get(k), nf);
+  return nf && raw ? formatRaw(raw, nf) : raw;
+}
+// Clases de la celda: número (a la derecha) y error de fórmula (en rojo)
+function cellCls(r, c, raw = getCell(r, c)) {
+  if (!isFormula(raw)) return isNum(raw) ? 'num' : '';
+  const v = resultAt(r, c);
+  return v instanceof FErr ? 'err' : typeof v === 'number' ? 'num' : '';
+}
 const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 
 // Última fila y columna con datos (-1 si la planilla está vacía)
@@ -104,6 +135,7 @@ let dirty = false;
 let saving = Promise.resolve();
 function save() {
   if (!sheet) return;
+  calcGen++; // las fórmulas se vuelven a calcular
   if (isRO()) { roNotice(); setTimeout(reloadOpen, 0); return; } // por las dudas: lo cambiado en memoria se descarta
   sheet.updated = Date.now();
   saveQuiet();
@@ -189,6 +221,8 @@ function shift(axis, at, delta) {
     return out;
   };
   sheet.cells = byCell(sheet.cells);
+  // Las fórmulas siguen a sus celdas (v0.0.18): A5 pasa a A6 al insertar arriba; la de una fila borrada da #¡REF!
+  for (const [k, v] of Object.entries(sheet.cells)) if (isFormula(v)) sheet.cells[k] = shiftRefs(v, axis, at, delta);
   sheet.styles = byCell(sheet.styles);
   if (axis === 'r') sheet.rowH = byIndex(sheet.rowH); else { sheet.colW = byIndex(sheet.colW); shiftVista(move); }
   // Insertar o borrar dentro de lo inmovilizado lo agranda o achica (como Excel)
@@ -261,9 +295,12 @@ function render() {
     const hCss = hp ? `height:${zc(hp)};max-height:${zc(hp)};` : '';
     h += `<tr><th data-r="${r}"${hp ? ` style="${hCss}"` : ''}>${r + 1}<span class="rz rz-r" data-rzr="${r}" aria-hidden="true"></span></th>`;
     for (let c = 0; c < sheet.cols; c++) {
-      const v = getCell(r, c);
-      const css = wCss[c] + hCss + cellCss(styles[ref(r, c)], !!hp || wrapRows.has(r));
-      h += `<td data-r="${r}" data-c="${c}"${isNum(v) ? ' class="num"' : ''}${css ? ` style="${css}"` : ''}>${esc(v)}</td>`;
+      const k = ref(r, c);
+      const raw = sheet.cells[k] || '';
+      const v = raw && (isFormula(raw) || (styles[k] && styles[k].nf)) ? shown(r, c) : raw;
+      const cls = raw ? cellCls(r, c, raw) : '';
+      const css = wCss[c] + hCss + cellCss(styles[k], !!hp || wrapRows.has(r));
+      h += `<td data-r="${r}" data-c="${c}"${cls ? ` class="${cls}"` : ''}${css ? ` style="${css}"` : ''}>${esc(v)}</td>`;
     }
     h += '</tr>';
   }
@@ -348,9 +385,20 @@ const cellEl = (r, c) => grid.tBodies[0]?.rows[r]?.cells[c + 1] || null;
 function paintCell(r, c) {
   const td = cellEl(r, c);
   if (!td) return;
-  const v = getCell(r, c);
-  td.textContent = v;
-  td.classList.toggle('num', isNum(v));
+  const raw = getCell(r, c);
+  td.textContent = shown(r, c);
+  const cls = cellCls(r, c, raw);
+  td.classList.toggle('num', cls === 'num');
+  td.classList.toggle('err', cls === 'err');
+}
+// Después de cambiar una celda: las fórmulas que dependen de ella cambian de resultado
+function repaintFormulas() {
+  if (!sheet || view !== 'tabla' || !calcNow().hasFormulas()) return;
+  for (const [k, v] of Object.entries(sheet.cells)) {
+    if (!isFormula(v)) continue;
+    const p = parseRef(k);
+    if (p) paintCell(p.r, p.c);
+  }
 }
 
 // ---------- Selección: celda activa (sel) y rango hasta "far" (1e-2) ----------
@@ -467,7 +515,7 @@ function startEdit(initial, where = 'cell') {
 }
 function liveUpdate() {
   const td = cellEl(sel.r, sel.c);
-  if (td) { td.textContent = formula.value; td.classList.toggle('num', isNum(formula.value)); }
+  if (td) { td.textContent = formula.value; td.classList.toggle('num', isNum(formula.value)); td.classList.remove('err'); }
 }
 function hideEditor() { if (!cellEd.hidden) { cellEd.hidden = true; cellEd.value = ''; } }
 function commit() {
@@ -475,9 +523,16 @@ function commit() {
   editing = false;
   hideEditor();
   // Sin cambios no se guarda (no cambia la fecha ni cuenta como cambio para la nube, v0.0.10)
-  if (formula.value !== original || formula.value !== getCell(sel.r, sel.c)) setCell(sel.r, sel.c, formula.value);
+  const changed = formula.value !== original || formula.value !== getCell(sel.r, sel.c);
+  if (changed) setCell(sel.r, sel.c, formula.value);
   paintCell(sel.r, sel.c);
+  if (changed) repaintFormulas();
   paintSelection();
+  // Fórmula con error: el aviso dice qué pasa (v0.0.18)
+  if (changed && isFormula(formula.value)) {
+    const v = resultAt(sel.r, sel.c);
+    if (v instanceof FErr) snack(`${v.code} ${v.msg || 'en la fórmula'}`);
+  }
 }
 function cancel() {
   if (!editing) return;
@@ -542,6 +597,7 @@ function editKeys(e) {
 // Al salir de los dos campos (no al pasar de uno al otro) se guarda
 const editBlur = () => setTimeout(() => {
   const a = document.activeElement;
+  if (fxHold) return; // eligiendo una función de la lista «fx»: la edición sigue
   if (editing && a !== formula && a !== cellEd) commit();
 }, 0);
 formula.addEventListener('focus', () => {
@@ -579,6 +635,11 @@ wrap.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey) {
     const a = { l: 'left', e: 'center', r: 'right' }[e.key.toLowerCase()];
     if (a) { e.preventDefault(); setAlign('ha', a); return; }
+  }
+  // Ctrl+B / I / U: negrita, cursiva, subrayado (v0.0.18; como Excel en inglés y Google Sheets)
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+    const k = { b: 'b', i: 'i', u: 'u' }[e.key.toLowerCase()];
+    if (k) { e.preventDefault(); toggleFmt(k); return; }
   }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const moves = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
@@ -667,6 +728,7 @@ function openCellMenu(focus) {
     ...(F.r || F.c ? [{ label: 'Movilizar filas y columnas', fn: () => setFreeze(0, 0) }] : []),
   ];
   const celda = [
+    { label: `Formato de celda${multi ? ` (${rectName(R)})` : ''}…`, fn: showFmt },
     { label: `Alineación y ajustar texto${multi ? ` (${rectName(R)})` : ''}…`, fn: showAlign },
     { label: `Copiar ${rectName(R)}`, fn: () => copySel(false) },
     { label: `Cortar ${rectName(R)}`, fn: () => copySel(true) },
@@ -742,7 +804,7 @@ function fitWidth(c) {
     const td = cellEl(p.r, c);
     if (!td) continue;
     measureCtx.font = getComputedStyle(td).font;
-    const lines = String(sheet.cells[k]).split('\n');
+    const lines = String(shown(p.r, c)).split('\n');
     for (const l of lines) max = Math.max(max, measureCtx.measureText(l).width);
   }
   return max ? Math.ceil(max / zg) + 16 : null; // la fuente medida tiene el zoom: se saca
@@ -947,13 +1009,14 @@ function usedRect(R) {
 function grab(cut) {
   commit();
   const R = usedRect(rect());
-  const vals = []; const sty = [];
+  const vals = []; const sty = []; const seen = [];
   for (let r = R.r1; r <= R.r2; r++) {
-    const vr = []; const sr = [];
-    for (let c = R.c1; c <= R.c2; c++) { vr.push(getCell(r, c)); const st = sheet.styles[ref(r, c)]; sr.push(st ? JSON.parse(JSON.stringify(st)) : null); }
-    vals.push(vr); sty.push(sr);
+    const vr = []; const sr = []; const wr = [];
+    for (let c = R.c1; c <= R.c2; c++) { vr.push(getCell(r, c)); wr.push(shown(r, c)); const st = sheet.styles[ref(r, c)]; sr.push(st ? JSON.parse(JSON.stringify(st)) : null); }
+    vals.push(vr); sty.push(sr); seen.push(wr);
   }
-  clip = { text: toTsv(vals), vals, sty, cut: cut ? { id: sheet.id, ...R } : null };
+  // Al portapapeles va lo que se ve (resultados, como Excel); dentro de la app, las fórmulas (from: para correr sus referencias)
+  clip = { text: toTsv(seen), vals, sty, cut: cut ? { id: sheet.id, ...R } : null, from: { r: R.r1, c: R.c1 } };
   return R;
 }
 async function copySel(cut, ev) {
@@ -992,7 +1055,9 @@ async function pasteSel(textFromEvent) {
     for (let i = 0; i < H; i++) {
       for (let j = 0; j < W; j++) {
         const k = ref(R.r1 + i, R.c1 + j);
-        const v = (src.vals[i % h] || [])[j % w] ?? '';
+        let v = (src.vals[i % h] || [])[j % w] ?? '';
+        // Fórmula copiada en la app: las referencias relativas se corren como Excel (cortar = mover: quedan igual)
+        if (isFormula(v) && src.from && !cutFrom) v = offsetRefs(v, R.r1 + i - (src.from.r + (i % h)), R.c1 + j - (src.from.c + (j % w)));
         if (v === '') delete sheet.cells[k]; else sheet.cells[k] = v;
         if (src.sty) { const st = (src.sty[i % h] || [])[j % w]; if (st) sheet.styles[k] = JSON.parse(JSON.stringify(st)); else delete sheet.styles[k]; }
       }
@@ -1088,6 +1153,117 @@ $('menu-items').addEventListener('click', (e) => {
   if (b.dataset.k === 'wr') setAlign('wr', !b.classList.contains('on'));
   else setAlign(b.dataset.k, b.dataset.v);
 });
+
+// ---------- Formato de celda (v0.0.18) ----------
+// Negrita, cursiva, subrayado, tachado, color del texto, relleno y formato de número/fecha/moneda (nf), sobre la celda o el
+// rango elegido. Mismas claves que el formato importado (b, i, u, s, fc, bg, nf): se ve en la Grilla y en el Reporte, se
+// sincroniza por celda y va y viene con el .xlsx. Panel en la hoja inferior, como la alineación; cada toque, con Deshacer.
+const FC_COLS = ['#000000', '#7F7F7F', '#C00000', '#FF0000', '#ED7D31', '#BF8F00', '#00B050', '#0070C0', '#002060', '#7030A0', '#FFFFFF'];
+const BG_COLS = ['#F2F2F2', '#D9D9D9', '#FFC7CE', '#FCE4D6', '#FFF2CC', '#FFFF00', '#C6EFCE', '#DDEBF7', '#BDD7EE', '#E4DFEC', '#FFE5F1'];
+const NF_OPTS = [
+  ['', 'Automático'], ['0', 'Número'], ['#,##0.00', 'Número con 2 decimales'], ['#,##0', 'Con separador de miles'],
+  ['"$ "#,##0.00', 'Moneda ($)'], ['0%', 'Porcentaje'], ['0.00%', 'Porcentaje con 2 decimales'],
+  ['dd/mm/yyyy', 'Fecha'], ['d "de" mmmm "de" yyyy', 'Fecha larga'], ['dd/mm/yyyy hh:mm', 'Fecha y hora'], ['hh:mm', 'Hora'], ['@', 'Texto (tal cual)'],
+];
+const FMT_TXT = { b: 'Negrita', i: 'Cursiva', u: 'Subrayado', s: 'Tachado' };
+let fmtOpen = false;
+function setFmt(key, v, label) {
+  commit();
+  if (isRO()) { roNotice(); return; }
+  const R = rect(); const keep = { sel, far };
+  withUndo(`${label} (${rectName(R)})`, () => { eachInRect((k) => setStyleKey(k, key, v)); });
+  sel = keep.sel; far = keep.far; paintSelection();
+  if (fmtOpen) drawFmt();
+}
+// Negrita, cursiva…: si todo el rango ya la tiene, se saca; si no, se pone en todo
+function toggleFmt(key) {
+  if (isRO()) { roNotice(); return; }
+  let all = true;
+  eachInRect((k) => { if (!(sheet.styles[k] && sheet.styles[k][key])) all = false; });
+  setFmt(key, all ? 0 : 1, `${FMT_TXT[key]}: ${all ? 'no' : 'sí'}`);
+}
+function showFmt() {
+  commit();
+  if (isRO()) { roNotice(); return; }
+  fmtOpen = true; alignOpen = false;
+  drawFmt();
+  $('menu').hidden = false; scrim.hidden = false;
+}
+function drawFmt() {
+  const st = sheet.styles[ref(sel.r, sel.c)] || {};
+  const all = (key) => { let a = true; eachInRect((k) => { if (!(sheet.styles[k] && sheet.styles[k][key])) a = false; }); return a; };
+  const tog = (k, html) => { const on = all(k); return `<button type="button" class="al-b fm-t${on ? ' on' : ''}" data-f="${k}" aria-pressed="${on}" aria-label="${FMT_TXT[k]}">${html}<small>${FMT_TXT[k]}</small></button>`; };
+  const sw = (key, list, none) => `<div class="fm-sw" role="group">`
+    + `<button type="button" class="sw sw-none${!st[key] ? ' on' : ''}" data-f="${key}" data-v="" aria-label="${none}">${none === 'Automático' ? 'A' : '∅'}</button>`
+    + list.map((c) => `<button type="button" class="sw${String(st[key]).toUpperCase() === c ? ' on' : ''}" data-f="${key}" data-v="${c}" style="background:${c}" aria-label="${c}"></button>`).join('')
+    + '</div>';
+  // Ejemplo de cada formato con el valor de la celda (o uno de muestra)
+  const raw = getCell(sel.r, sel.c);
+  const v = isFormula(raw) ? resultAt(sel.r, sel.c) : raw;
+  const n = typeof v === 'number' ? v : toNumber(v)?.n;
+  const d = typeof v === 'string' ? toDate(v) : null;
+  const sample = (nf) => {
+    if (!nf) return '';
+    if (nf === '@') return raw && !isFormula(raw) ? raw : 'como se escribe';
+    const isD = /[dmyh]/.test(nf.replace(/"[^"]*"/g, ''));
+    const x = isD ? (d ? (d.date.getTime() - Date.UTC(1899, 11, 30)) / 86400000 : n != null && n > 1 ? n : 46381.5) : n != null ? n : 1234.5;
+    return formatNumber(x, nf);
+  };
+  const cur = st.nf || '';
+  const known = NF_OPTS.some(([x]) => x === cur);
+  $('menu-title').textContent = `Formato de ${rectName()}`;
+  $('menu-items').innerHTML = '<div class="al-panel">'
+    + `<div class="al-lbl">Estilo</div><div class="al-seg">${tog('b', '<b>N</b>')}${tog('i', '<i>K</i>')}${tog('u', '<u>S</u>')}${tog('s', '<s>abc</s>')}</div>`
+    + `<div class="al-lbl">Color del texto</div>${sw('fc', FC_COLS, 'Automático')}`
+    + `<div class="al-lbl">Relleno</div>${sw('bg', BG_COLS, 'Sin relleno')}`
+    + `<div class="al-lbl">Número, fecha o moneda</div><div class="fm-nf">`
+    + (known ? '' : `<button type="button" class="fm-o on" data-f="nf" data-v="${esc(cur)}"><span>Importado: ${esc(cur)}</span><small>${esc(sample(cur))}</small></button>`)
+    + NF_OPTS.map(([x, l]) => `<button type="button" class="fm-o${x === cur ? ' on' : ''}" data-f="nf" data-v="${esc(x)}"><span>${l}</span><small>${esc(sample(x))}</small></button>`).join('')
+    + '</div><p class="al-nota">El formato cambia cómo se ve el número o la fecha; lo escrito en la celda queda igual. «Automático»: como se escribió.</p>'
+    + '<div class="al-fin"><button type="button" class="text-btn" data-f="ok">Listo</button></div></div>';
+}
+$('menu-items').addEventListener('click', (e) => {
+  if (!fmtOpen) return;
+  const b = e.target.closest('[data-f]');
+  if (!b) return;
+  const f = b.dataset.f;
+  if (f === 'ok') { closeMenu(); return; }
+  if (FMT_TXT[f]) { toggleFmt(f); return; }
+  const v = b.dataset.v || '';
+  if (f === 'nf') { const o = NF_OPTS.find(([x]) => x === v); setFmt('nf', v, `Formato: ${o ? o[1] : v}`); return; }
+  setFmt(f, v, f === 'fc' ? (v ? 'Color del texto' : 'Color automático') : (v ? 'Relleno' : 'Sin relleno'));
+});
+
+// ---------- Lista de funciones («fx» de la barra de fórmula, v0.0.18) ----------
+// Inserta «NOMBRE(» donde se está escribiendo (o empieza una fórmula nueva en la celda elegida).
+let fxHold = null; // campo donde se estaba escribiendo mientras está abierta la lista
+function showFuncs() {
+  if (view !== 'tabla') return;
+  if (isRO()) { roNotice(); return; }
+  if (editing) fxHold = cellEd.hidden ? formula : cellEd;
+  const items = [];
+  let g = null;
+  for (const f of FUNCS) {
+    if (g && f.g !== g) items.push('-');
+    g = f.g;
+    items.push({ label: `${f.es}(${f.args}) — ${f.d}`, fn: () => insertFunc(f) });
+  }
+  showMenu('Funciones (separá con «;»)', items);
+}
+function insertFunc(f) {
+  if (editing) {
+    const cur = formula.value;
+    const add = `${f.es}(`;
+    formula.value = isFormula(cur) || cur === '=' ? cur + add : `=${add}`;
+    if (!cellEd.hidden) cellEd.value = formula.value;
+    liveUpdate();
+    focusEnd(cellEd.hidden ? formula : cellEd);
+    return;
+  }
+  const cur = getCell(sel.r, sel.c);
+  startEdit(isFormula(cur) ? `${cur}${f.es}(` : `=${f.es}(`);
+}
+tool('btn-fx', showFuncs);
 
 // ---------- Zoom de la Grilla y del Reporte (v0.0.15) ----------
 // Pellizcar con dos dedos, Ctrl + rueda del mouse (o pellizco del touchpad) y los botones − / + de la barra de vistas
@@ -1201,7 +1377,7 @@ function nivelesOf() {
 }
 function headMatrix(maxC, N = nivelesOf()) {
   const raw = [];
-  for (let l = 0; l < N; l++) { const row = []; for (let c = 0; c <= maxC; c++) row.push(getCell(l, c).trim()); raw.push(row); }
+  for (let l = 0; l < N; l++) { const row = []; for (let c = 0; c <= maxC; c++) row.push(shown(l, c).trim()); raw.push(row); }
   const below = (l, c) => { for (let k = l + 1; k < N; k++) if (raw[k][c]) return true; return false; };
   const e = [];
   for (let l = 0; l < N; l++) {
@@ -1228,7 +1404,7 @@ const niv = (N = nivelesOf()) => (N === 1 ? 'la fila 1' : `las filas 1 a ${N}`);
 function colKind(c, mr = lastUsed().mr) {
   let num = 0; let fec = 0; let txt = 0;
   for (let r = nivelesOf(); r <= mr; r++) {
-    const v = getCell(r, c).trim();
+    const v = val(r, c).trim();
     if (!v) continue;
     if (toDate(v)) fec++; else if (toNumber(v)) num++; else txt++;
     if ((num > 0) + (fec > 0) + (txt > 0) > 1) return 'Mixto';
@@ -1252,10 +1428,15 @@ function renderFicha(focusCol, scrollOnly = false) {
   let h = '';
   for (let c = 0; c < n; c++) {
     const name = headName(c, E);
-    const v = getCell(rec, c);
+    const raw = getCell(rec, c);
+    // Fórmula (v0.0.18): se ve el resultado (sin editar; se cambia en la Grilla) y abajo la fórmula
+    const fx = isFormula(raw);
+    const v = fx ? shown(rec, c) : raw;
+    const cls = `${cellCls(rec, c, raw)}${fx ? ' fx' : ''}`.trim();
     h += `<label class="field"><span class="field-name${name ? '' : ' sin-nombre'}"><span class="fn">${esc(name || `Columna ${colName(c)}`)}</span>`
       + `<em class="ft" data-ft="${c}">${colKind(c, mr)}</em><small>${colName(c)}${rec + 1}</small></span>`
-      + `<input type="text" data-c="${c}" value="${esc(v)}" autocomplete="off" enterkeyhint="${c < n - 1 ? 'next' : 'done'}"${isNum(v) ? ' class="num"' : ''}${ro ? ' readonly' : ''}></label>`;
+      + `<input type="text" data-c="${c}" value="${esc(v)}" autocomplete="off" enterkeyhint="${c < n - 1 ? 'next' : 'done'}"${cls ? ` class="${cls}"` : ''}${ro || fx ? ' readonly' : ''}${fx ? ' data-fx="1"' : ''}>`
+      + `${fx ? `<span class="f-fx" data-fxc="${c}">${esc(raw)}</span>` : ''}</label>`;
   }
   fields.innerHTML = h;
   let head = '';
@@ -1290,6 +1471,11 @@ fields.addEventListener('input', (e) => {
   inp.classList.toggle('num', isNum(inp.value));
   const ft = fields.querySelector(`[data-ft="${c}"]`);
   if (ft) ft.textContent = colKind(c);
+  // Las fórmulas de este registro se recalculan a la vista (v0.0.18)
+  fields.querySelectorAll('input[data-fx]').forEach((x) => {
+    const xc = +x.dataset.c; x.value = shown(rec, xc);
+    const k = cellCls(rec, xc); x.classList.toggle('num', k === 'num'); x.classList.toggle('err', k === 'err');
+  });
   updateFichaNav();
 });
 fields.addEventListener('keydown', (e) => {
@@ -1301,7 +1487,11 @@ fields.addEventListener('keydown', (e) => {
   if (next) { next.focus({ preventScroll: true }); next.scrollIntoView({ block: 'center' }); } else inp.blur();
 });
 let lastFieldCol = null; // último campo usado en la Ficha (para volver a la tabla en esa columna)
-fields.addEventListener('focusin', (e) => { const c = e.target.dataset?.c; if (c != null) lastFieldCol = +c; });
+fields.addEventListener('focusin', (e) => {
+  const c = e.target.dataset?.c;
+  if (c != null) lastFieldCol = +c;
+  if (e.target.dataset?.fx && !isRO()) snack(`Es una fórmula (${getCell(rec, +c)}): se cambia en la Grilla`);
+});
 const focusedField = () => {
   const a = document.activeElement;
   return a && a.closest && a.closest('#ficha-fields') && a.dataset.c != null ? +a.dataset.c : null;
@@ -1401,7 +1591,7 @@ function numericCols(cols, rows) {
   for (const c of cols) {
     let any = false; let ok = true;
     for (const r of rows) {
-      const v = getCell(r, c);
+      const v = val(r, c);
       if (v === '') continue;
       const n = toNumber(v);
       if (!n || n.pct) { ok = false; break; }
@@ -1419,7 +1609,7 @@ const CALC_TIT = { suma: 'Total', promedio: 'Promedio', cantidad: 'Cantidad', mi
 function calcTotal(c, rows, kind) {
   let n = 0; let sum = 0; let d = 0; let mn = Infinity; let mx = -Infinity;
   for (const r of rows) {
-    const v = getCell(r, c);
+    const v = val(r, c);
     if (v.trim() === '') continue;
     if (kind === 'cantidad') { n++; continue; }
     const x = toNumber(v);
@@ -1502,7 +1692,7 @@ function orderedCols(cols) {
 function distinct(c, rows, max = Infinity) {
   const vals = new Set();
   for (const r of rows) {
-    const v = getCell(r, c).trim();
+    const v = val(r, c).trim();
     if (v) vals.add(v);
     if (vals.size > max) break;
   }
@@ -1514,7 +1704,7 @@ function autoTagCol(cols, rows, nums) {
     if (nums.has(c)) continue;
     const vals = new Set(); let n = 0;
     for (const r of rows) {
-      const v = getCell(r, c).trim();
+      const v = val(r, c).trim();
       if (!v) continue;
       n++; vals.add(v);
       if (vals.size > TAGS) break;
@@ -1553,7 +1743,7 @@ function totalColOf(cols, nums) {
 }
 function sortRows(rows, o, nums) {
   const isN = nums.has(o.c);
-  const key = (r) => { const v = getCell(r, o.c).trim(); return v === '' ? null : isN ? toNumber(v).n : v; };
+  const key = (r) => { const v = val(r, o.c).trim(); return v === '' ? null : isN ? toNumber(v).n : v; };
   return rows.map((r, i) => ({ r, k: key(r), i })).sort((a, b) => {
     if (a.k == null || b.k == null) return a.k == null && b.k == null ? a.i - b.i : a.k == null ? 1 : -1; // vacías al final
     const d = isN ? a.k - b.k : cmpText(a.k, b.k);
@@ -1565,7 +1755,7 @@ function sortRows(rows, o, nums) {
 function groupRows(rows, g, nums, orden) {
   const map = new Map();
   for (const r of rows) {
-    const v = getCell(r, g).trim();
+    const v = val(r, g).trim();
     if (!map.has(v)) map.set(v, []);
     map.get(v).push(r);
   }
@@ -1625,7 +1815,8 @@ function headHtml(cols, used, nums, orden, fija) {
       if (s.leaf) {
         const o = orden && orden.c === c ? orden.dir : 0;
         const cls = `${i === 0 && fija ? 'fija' : ''}${nums.has(c) ? ' num' : ''}${o ? ' ord' : ''}`.trim();
-        h += `<th data-c="${c}" data-l="${l}"${rs}${cls ? ` class="${cls}"` : ''} aria-sort="${o > 0 ? 'ascending' : o < 0 ? 'descending' : 'none'}">`
+        const ha = sheet.styles[ref(l, c)] && H_ALIGN[sheet.styles[ref(l, c)].ha];
+        h += `<th data-c="${c}" data-l="${l}"${rs}${cls ? ` class="${cls}"` : ''}${ha ? ` style="text-align:${ha}"` : ''} aria-sort="${o > 0 ? 'ascending' : o < 0 ? 'descending' : 'none'}">`
           + `<div>${esc(s.v || `Columna ${colName(c)}`)}<i aria-hidden="true">${o > 0 ? '▲' : o < 0 ? '▼' : ''}</i></div>`
           + '<span class="rr" aria-hidden="true"></span></th>';
         continue;
@@ -1693,7 +1884,7 @@ function fitRepWidth(c) {
     repMeasure.font = getComputedStyle(tdDiv).font;
     const tag = tdDiv.querySelector('.tag');
     const extra = tag ? parseFloat(getComputedStyle(tag).paddingLeft) * 2 + 2 : 0;
-    for (const r of rows) for (const l of getCell(r, c).split('\n')) max = Math.max(max, repMeasure.measureText(l).width + extra);
+    for (const r of rows) for (const l of shown(r, c).split('\n')) max = Math.max(max, repMeasure.measureText(l).width + extra);
   }
   if (thDiv) {
     repMeasure.font = getComputedStyle(thDiv).font;
@@ -1778,13 +1969,14 @@ function cutCell(td) {
   const tag = div.querySelector('.tag');
   if (tag && tag.scrollWidth > tag.clientWidth + 1) return true;
   const c = +td.dataset.c;
-  return !(vget('ajustar') || []).includes(c) && getCell(+td.parentElement.dataset.r, c).includes('\n');
+  const r = +td.parentElement.dataset.r; const st = sheet.styles[ref(r, c)];
+  return !(vget('ajustar') || []).includes(c) && !(st && st.wr) && shown(r, c).includes('\n');
 }
 async function showFull(r, c) {
-  const v = getCell(r, c);
+  const v = shown(r, c);
   const { cols } = reportData();
-  const { shown } = orderedCols(cols);
-  const first = shown[0] !== c ? getCell(r, shown[0]) : '';
+  const vis = orderedCols(cols).shown;
+  const first = vis[0] !== c ? shown(r, vis[0]) : '';
   if (dialogDone) closeDialog();
   const res = await new Promise((resolve) => {
     openDialog(colTitle(c), `<p class="dialog-sub">${first ? `${esc(first)} · ` : ''}fila ${r + 1} (${ref(r, c)})</p><div class="full-val">${esc(v)}</div>`,
@@ -1793,6 +1985,22 @@ async function showFull(r, c) {
   });
   if (res === 'copiar') snack((await clipboardWrite(v)) ? 'Copiado' : 'No se pudo copiar');
   else if (res === IR_FICHA) { sel = { r, c }; far = { r, c }; setView('ficha'); }
+}
+// Formato de la celda en el Reporte (v0.0.18): alineación horizontal elegida en la Grilla (sin ella, lo automático:
+// números a la derecha), negrita, cursiva, subrayado/tachado y colores. En el tema oscuro el relleno va transparente
+// sobre el fondo (como un velo) y un color de letra oscuro no se usa (no se leería).
+const lum = (hex) => { const n = parseInt(hex.slice(1), 16); return (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255; };
+function repCss(st, claro) {
+  if (!st) return '';
+  let s = '';
+  if (st.ha && H_ALIGN[st.ha]) s += `text-align:${H_ALIGN[st.ha]};`;
+  if (st.b) s += 'font-weight:700;';
+  if (st.i) s += 'font-style:italic;';
+  if (st.u || st.s) s += `text-decoration:${st.u ? 'underline' : ''}${st.s ? ' line-through' : ''};`;
+  const bg = HEX.test(st.bg) && !/^#FFFFFF$/i.test(st.bg) ? st.bg : null;
+  if (bg) { const x = claro ? bg : `${bg}59`; s += `background-image:linear-gradient(${x},${x});`; }
+  if (HEX.test(st.fc) && (claro || lum(st.fc) > 0.45)) s += `color:${st.fc};`;
+  return s;
 }
 function renderReport() {
   const { cols: used, rows: all } = reportData();
@@ -1820,27 +2028,31 @@ function renderReport() {
   $('rep-q').hidden = !buscador;
   // Buscador (en las columnas visibles, sin distinguir mayúsculas ni acentos) y después el filtro rápido
   const q = fold(st.q.trim());
-  let rows = q ? all.filter((r) => cols.some((c) => fold(getCell(r, c)).includes(q))) : all;
+  let rows = q ? all.filter((r) => cols.some((c) => fold(shown(r, c)).includes(q))) : all;
   const counts = new Map();
-  if (fc != null) rows.forEach((r) => { const v = getCell(r, fc).trim(); if (v) counts.set(v, (counts.get(v) || 0) + 1); });
+  if (fc != null) rows.forEach((r) => { const v = val(r, fc).trim(); if (v) counts.set(v, (counts.get(v) || 0) + 1); });
   renderChips(fc, fcList, tags, counts);
-  if (st.chip != null) rows = rows.filter((r) => getCell(r, fc).trim() === st.chip);
+  if (st.chip != null) rows = rows.filter((r) => val(r, fc).trim() === st.chip);
   if (orden) rows = sortRows(rows, orden, nums);
   const tc = totalColOf(used, nums);
   const calc = vopt('calculo');
   const fija = vopt('fijarPrimera');
   const franjas = vopt('franjas');
   const cellHtml = (r, c) => {
-    const v = getCell(r, c);
+    const v = val(r, c); const w = shown(r, c);
     const t = tags.get(c);
-    if (!t || !v.trim()) return esc(v);
-    return `<span class="tag ${c === g ? 'tn' : `t${t.color.get(v.trim())}`}">${esc(v)}</span>`;
+    if (!t || !v.trim()) return esc(w);
+    return `<span class="tag ${c === g ? 'tn' : `t${t.color.get(v.trim())}`}">${esc(w)}</span>`;
   };
+  const claro = reporte.classList.contains('claro');
   const rowHtml = (r, k) => {
     let h = `<tr data-r="${r}"${franjas && k % 2 ? ' class="f"' : ''}>`;
     cols.forEach((c, i) => {
-      const cls = `${i === 0 && fija ? 'fija' : ''}${nums.has(c) ? ' num' : ''}`.trim();
-      h += `<td data-c="${c}"${cls ? ` class="${cls}"` : ''}><div>${cellHtml(r, c)}</div></td>`;
+      const k2 = ref(r, c); const sty = sheet.styles[k2];
+      const err = isFormula(sheet.cells[k2]) && resultAt(r, c) instanceof FErr;
+      const cls = `${i === 0 && fija ? 'fija' : ''}${nums.has(c) ? ' num' : ''}${err ? ' err' : ''}`.trim();
+      const css = repCss(sty, claro);
+      h += `<td data-c="${c}"${cls ? ` class="${cls}"` : ''}${css ? ` style="${css}"` : ''}><div${sty && sty.wr ? ' class="wr"' : ''}>${cellHtml(r, c)}</div></td>`;
     });
     return `${h}</tr>`;
   };
@@ -1953,11 +2165,11 @@ $('rep-table').addEventListener('contextmenu', (e) => {
 async function editFromReport(r, c) {
   if (isRO()) { roNotice(); return; }
   const { cols, rows } = reportData();
-  const { shown } = orderedCols(cols);
+  const vis = orderedCols(cols).shown;
   const old = getCell(r, c);
   const vals = distinct(c, rows, 40);
   const sugerir = vals.length <= 40 && vals.length < rows.length;
-  const first = shown[0] !== c ? getCell(r, shown[0]) : '';
+  const first = vis[0] !== c ? shown(r, vis[0]) : '';
   if (dialogDone) closeDialog();
   const v = await new Promise((resolve) => {
     openDialog(colTitle(c), `<p class="dialog-sub">${first ? `${esc(first)} · ` : ''}fila ${r + 1} (${ref(r, c)})</p>`
@@ -2189,8 +2401,11 @@ try { const t = localStorage.getItem(TEMA_KEY); if (TEMAS[t]) tema = t; } catch 
 const darkMq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 function applyTema() {
   const claro = tema === 'claro' || (tema === 'sistema' && !(darkMq && darkMq.matches));
+  const before = reporte.classList.contains('claro');
   reporte.classList.toggle('claro', claro);
   $('rep-tema').textContent = `◐ ${TEMAS[tema]}`;
+  // Los colores de las celdas dependen del tema (v0.0.18)
+  if (before !== claro && sheet && view === 'reporte') repRedraw();
 }
 if (darkMq && darkMq.addEventListener) darkMq.addEventListener('change', applyTema);
 function setTema(t) {
@@ -2518,7 +2733,7 @@ async function firstFile() {
 // ---------- Menú inferior, diálogos y aviso ----------
 const scrim = $('scrim');
 function showMenu(title, items) {
-  alignOpen = false;
+  alignOpen = false; fmtOpen = false;
   $('menu-title').textContent = title;
   const box = $('menu-items');
   box.innerHTML = '';
@@ -2534,7 +2749,12 @@ function showMenu(title, items) {
   });
   $('menu').hidden = false; scrim.hidden = false;
 }
-function closeMenu() { $('menu').hidden = true; alignOpen = false; if ($('dialog').hidden) scrim.hidden = true; }
+function closeMenu() {
+  $('menu').hidden = true; alignOpen = false; fmtOpen = false;
+  if ($('dialog').hidden) scrim.hidden = true;
+  // Se cerró la lista «fx» con la edición abierta: se sigue escribiendo donde estaba (v0.0.18)
+  if (fxHold) { const h = fxHold; fxHold = null; if (editing) focusEnd(h); }
+}
 
 let dialogDone = null;
 function openDialog(title, html, buttons) {

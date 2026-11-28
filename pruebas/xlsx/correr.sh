@@ -34,6 +34,6 @@ JS
     --alias:stream=$RS --alias:readable-stream=$RS --alias:util=$X/stub-util.js --alias:fast-csv=$X/stub-empty.js \
     --alias:fs=$X/stub-empty.js --alias:crypto=$X/stub-empty.js --alias:path=$X/stub-empty.js --inject:$X/inject.js
 fi
-rm -rf $W && mkdir -p $W && cp "$PRUEBA" $W/ && cp $REPO/src/transfer.js $REPO/src/refs.js $W/
+rm -rf $W && mkdir -p $W && cp "$PRUEBA" $W/ && cp $REPO/src/transfer.js $REPO/src/refs.js $REPO/src/formulas.js $REPO/src/formato.js $W/
 "$ESB" "$W/$(basename "$PRUEBA")" --bundle --platform=node --format=esm --outfile=$W/salida.mjs --log-level=error --alias:exceljs=$X/exceljs.mjs --alias:jszip=/opt/npm-tools/node_modules/jszip
 cd $W && OUT=$OUT node salida.mjs

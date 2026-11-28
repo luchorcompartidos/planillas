@@ -5,7 +5,10 @@
 //   styles: { "A1": { b, i, u, s, fc, bg, fn, fs, ha, va, wr, bd: { t, r, b, l: { st, c } }, nf } },
 //   colW:   { 0: ancho en caracteres de Excel },  rowH: { 0: alto en puntos },
 //   frz:    { r, c } filas y columnas inmovilizadas (v0.0.15; se lee y se escribe en views de la hoja) }
-import { parseRef, ref, NUM_RE } from './refs.js';
+import { parseRef, ref, toNumber, toDate } from './refs.js';
+import { translateFormula, isFormula, makeCalc, exportResult, valueText } from './formulas.js';
+
+export { toNumber, toDate };
 
 export const MAX_ROWS = 10000;
 export const MAX_COLS = 702; // hasta la columna ZZ (como el cuadro de nombre)
@@ -18,44 +21,7 @@ async function loadExcel() {
 
 /* ---------- Números y fechas ---------- */
 const numStr = (n) => String(Number(n.toPrecision(15)));
-
-// Texto → número (o null si debe quedar como texto). "3,5" y "3.5" son 3.5; "50%" es 0.5.
-// Quedan como texto: ceros adelante ("00123"), con + adelante o más de 15 dígitos (teléfonos, CBU) y vacíos.
-export function toNumber(text) {
-  const t = String(text ?? '').trim();
-  if (!NUM_RE.test(t)) return null;
-  if (/^[-+]?0\d/.test(t) || t[0] === '+') return null;
-  if ((t.split(/e/i)[0].match(/\d/g) || []).length > 15) return null;
-  const pct = t.endsWith('%');
-  let n = Number(t.replace('%', '').replace(',', '.'));
-  if (!Number.isFinite(n)) return null;
-  if (pct) n = Number((n / 100).toPrecision(15));
-  return { n, pct };
-}
-
 const pad = (n) => String(n).padStart(2, '0');
-const DATE_RE = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/;
-const TIME_RE = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/;
-
-// Texto "dd/mm/aaaa [hh:mm[:ss]]" o "hh:mm[:ss]" → fecha de Excel (en UTC, como la lee y escribe ExcelJS)
-export function toDate(text) {
-  const t = String(text ?? '').trim();
-  let m = DATE_RE.exec(t);
-  if (m) {
-    const [d, mo, y, h = 0, mi = 0, s = 0] = m.slice(1).map((x) => (x == null ? 0 : +x));
-    if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 59) return null;
-    const date = new Date(Date.UTC(y, mo - 1, d, h, mi, s));
-    if (date.getUTCDate() !== d) return null; // 31/02 y similares
-    return { date, nf: m[4] != null ? (m[6] != null ? 'dd/mm/yyyy hh:mm:ss' : 'dd/mm/yyyy hh:mm') : 'dd/mm/yyyy' };
-  }
-  m = TIME_RE.exec(t);
-  if (m) {
-    const [h, mi, s = 0] = m.slice(1).map((x) => (x == null ? 0 : +x));
-    if (h > 23 || mi > 59 || s > 59) return null;
-    return { date: new Date(Date.UTC(1899, 11, 30, h, mi, s)), nf: m[3] != null ? 'hh:mm:ss' : 'hh:mm' };
-  }
-  return null;
-}
 function fmtDate(d) {
   const time = `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}${d.getUTCSeconds() ? `:${pad(d.getUTCSeconds())}` : ''}`;
   if (d.getUTCFullYear() < 1900) return time; // solo hora (Excel la guarda como 30/12/1899)
@@ -148,7 +114,16 @@ function readValue(v, cell, lost) {
   if (typeof v === 'boolean') return v ? 'VERDADERO' : 'FALSO';
   if (v instanceof Date) return Number.isNaN(v.getTime()) ? '' : fmtDate(v);
   if (typeof v === 'object') {
-    if (v.formula != null || v.sharedFormula != null) { lost.formulas++; return readValue(v.result, cell, lost); }
+    if (v.formula != null || v.sharedFormula != null) {
+      // Fórmula (v0.0.18): se traduce al castellano («=SUMA(A1:A3)»); si usa algo que la app no tiene (otra hoja,
+      // una función que no está, una matriz), queda su último resultado como antes
+      let en = null;
+      try { en = cell.formula || v.formula || null; } catch { en = v.formula || null; }
+      const es = en && v.shareType !== 'array' ? translateFormula(String(en), 'es') : null;
+      if (es) { lost.fxOk = (lost.fxOk || 0) + 1; return es; }
+      lost.formulas++;
+      return readValue(v.result, cell, lost);
+    }
     if (v.richText) {
       if (v.richText.filter((r) => r.font).length > 1) lost.rich++;
       return v.richText.map((r) => r.text).join('');
@@ -175,7 +150,7 @@ export function lostMessages(lost) {
   add(lost.sheets, '', 'El libro tiene # hojas: cada una quedó como una planilla aparte.');
   add(lost.truncRows, 'Se importaron solo las primeras 10.000 filas.', 'Se importaron solo las primeras 10.000 filas.');
   add(lost.truncCols, 'Se importaron solo las columnas hasta la ZZ.', 'Se importaron solo las columnas hasta la ZZ.');
-  add(lost.formulas, '1 fórmula: quedó su último resultado (las fórmulas todavía no están en la app).', '# fórmulas: quedó su último resultado (las fórmulas todavía no están en la app).');
+  add(lost.formulas, '1 fórmula usa algo que la app todavía no tiene (otra hoja o una función que no está): quedó su último resultado.', '# fórmulas usan algo que la app todavía no tiene (otra hoja o funciones que no están): quedó su último resultado.');
   add(lost.merges, '1 grupo de celdas combinadas: se separó (el contenido queda en la primera).', '# grupos de celdas combinadas: se separaron (el contenido queda en la primera).');
   add(lost.charts, 'Gráficos: no se importan.', 'Gráficos: no se importan.');
   add(lost.pivots, 'Tablas dinámicas: queda solo lo que se veía (como texto y números).', 'Tablas dinámicas: queda solo lo que se veía (como texto y números).');
@@ -348,14 +323,25 @@ export async function toXlsx(file) {
   for (const [r, h] of Object.entries(file.rowH || {})) ws.getRow(+r + 1).height = h;
   const styles = file.styles || {};
   const keys = new Set([...Object.keys(file.cells || {}), ...Object.keys(styles)]);
+  const calc = makeCalc(file.cells || {});
   for (const k of keys) {
     const p = parseRef(k);
     if (!p) continue;
     const cell = ws.getCell(p.r + 1, p.c + 1);
     const st = styles[k] || {};
-    const { value, nf } = excelValue(file.cells[k], st.nf);
-    if (value != null) cell.value = value;
-    if (nf) cell.numFmt = nf;
+    const raw = file.cells[k];
+    // Fórmula (v0.0.18): en inglés y con «,», con el último resultado (Excel y Sheets la recalculan).
+    // Mal escrita o con algo que Excel no entendería: va el texto tal cual.
+    const en = isFormula(raw) ? translateFormula(raw, 'en') : null;
+    if (en) {
+      const result = exportResult(calc.get(k));
+      cell.value = result === undefined ? { formula: en } : { formula: en, result };
+      if (st.nf) cell.numFmt = st.nf;
+    } else {
+      const { value, nf } = isFormula(raw) ? { value: raw } : excelValue(raw, st.nf);
+      if (value != null) cell.value = value;
+      if (nf) cell.numFmt = nf;
+    }
     const font = {};
     if (st.b) font.bold = true;
     if (st.i) font.italic = true;
@@ -398,10 +384,12 @@ function extent(file) {
 export function toCsv(file, sep = ';') {
   const { mr, mc } = extent(file);
   const lines = [];
+  const calc = makeCalc(file.cells || {});
   for (let r = 0; r <= mr; r++) {
     const row = [];
     for (let c = 0; c <= mc; c++) {
       let v = file.cells[ref(r, c)] || '';
+      if (isFormula(v)) v = valueText(calc.get(ref(r, c))); // el CSV lleva el resultado (v0.0.18)
       if (toNumber(v)) v = sep === ';' ? v.trim().replace('.', ',') : v.trim().replace(',', '.');
       if (/["\r\n]/.test(v) || v.includes(sep) || /^\s|\s$/.test(v)) v = `"${v.replace(/"/g, '""')}"`;
       row.push(v);
