@@ -26,7 +26,13 @@ const check = (name, ok, extra = '') => { if (!ok) mal++; console.log(`${ok ? 'O
 const fsApi = (p, body) => fetch(`${URL0}__fs/${p}`, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}).then((r) => r.json());
 const dump = () => fsApi('dump');
 const sheet = async (id) => (await dump())[`sheets/${id}`];
-const content = async (id) => { const d = await dump(); return JSON.parse(Object.keys(d).filter((k) => k.startsWith(`sheets/${id}/parts/`)).sort().map((k) => d[k].d).join('')); };
+const HY = await import('/tmp/hoja-y-lib.mjs'); // lo arma armar.sh (v0.0.14: las partes guardan el estado Yjs)
+const content = async (id) => {
+  const d = await dump();
+  const ps = Object.keys(d).filter((k) => k.startsWith(`sheets/${id}/parts/`)).sort((a, b) => +a.split('/').pop() - +b.split('/').pop()).map((k) => d[k]);
+  const text = ps.map((p) => p.d).join('');
+  return ps[0] && ps[0].f === 'y' ? HY.toFile(HY.fromBytes(HY.fromB64(text))) : JSON.parse(text);
+};
 const invitesIn = async () => { const d = await dump(); return Object.keys(d).filter((k) => k.startsWith('sheetInvites/')).map((k) => ({ id: k.split('/')[1], ...d[k] })); };
 
 const browser = await puppeteer.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });

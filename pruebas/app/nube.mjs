@@ -2,8 +2,9 @@
 // "dispositivos" (dos contextos de Chrome: A y B) que comparten la nube simulada del servidor de prueba
 // (pruebas/app/firestore-simulado.mjs + /__fs de armar.sh). Puntos: subir las planillas locales la primera vez
 // (con pregunta), Mis planillas con "En tu cuenta" / "Solo en este dispositivo", ver en B lo de A, un cambio en B
-// llega a A con la planilla abierta, sin conexión los cambios esperan, cambio en los dos lados → copia
-// «(cambios de este dispositivo)», borrar en un lado borra en el otro, "Subir a mi cuenta" de una local, reglas
+// llega a A con la planilla abierta, sin conexión los cambios esperan, cambio en los dos lados → se fusionan por celda
+// (desde la v0.0.14, Etapa 2c-1; antes: copia «(cambios de este dispositivo)»), la misma celda en los dos lados (queda
+// una, igual en los dos), planilla de antes con partes en JSON (se lee y pasa a Yjs), borrar en un lado borra en el otro, "Subir a mi cuenta" de una local, reglas
 // que rechazan (aviso), cerrar sesión (se quitan las de la cuenta; aviso si hay cambios sin subir) y volver a entrar
 // (vuelven, sin preguntar de nuevo).
 // Antes: bash pruebas/app/armar.sh. Capturas en /tmp/app-capturas (nube-*.png).
@@ -20,7 +21,15 @@ let mal = 0;
 const check = (name, ok, extra = '') => { if (!ok) mal++; console.log(`${ok ? 'OK ' : 'MAL'} ${name}${extra ? ` → ${extra}` : ''}`); };
 const fsApi = (p, body) => fetch(`${URL0}__fs/${p}`, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}).then((r) => r.json());
 const sheetsInCloud = async () => { const d = await fsApi('dump'); return Object.keys(d).filter((k) => /^sheets\/[^/]+$/.test(k)).map((k) => ({ id: k.split('/')[1], ...d[k] })); };
-const cloudContent = async (id) => { const d = await fsApi('dump'); return JSON.parse(Object.keys(d).filter((k) => k.startsWith(`sheets/${id}/parts/`)).sort().map((k) => d[k].d).join('')); };
+const HY = await import('/tmp/hoja-y-lib.mjs'); // lo arma armar.sh
+// Contenido de la nube: estado Yjs en base64 (f: 'y', v0.0.14) o JSON (antes)
+const cloudContent = async (id) => {
+  const d = await fsApi('dump');
+  const ps = Object.keys(d).filter((k) => k.startsWith(`sheets/${id}/parts/`)).sort((a, b) => +a.split('/').pop() - +b.split('/').pop()).map((k) => d[k]);
+  const text = ps.map((p) => p.d).join('');
+  return ps[0] && ps[0].f === 'y' ? HY.toFile(HY.fromBytes(HY.fromB64(text))) : JSON.parse(text);
+};
+const partsKind = async (id) => { const d = await fsApi('dump'); return (d[`sheets/${id}/parts/0`] || {}).f || 'json'; };
 
 const browser = await puppeteer.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });
 const errs = [];
@@ -100,6 +109,7 @@ check('A: la planilla sube a la nube', await A.waitFor(async () => (await sheets
 const s1 = (await sheetsInCloud()).find((s) => s.id === idA);
 check('nube: dueño y miembros', s1.owner === 'u1' && JSON.stringify(s1.memberIds) === '["u1"]' && s1.parts === 1, JSON.stringify({ owner: s1.owner, m: s1.memberIds, p: s1.parts }));
 check('nube: contenido en parts/0', (await cloudContent(idA)).cells.B2 === '1500');
+check('nube: las partes son Yjs (f: y)', (await partsKind(idA)) === 'y');
 check('A: ya no tiene cambios sin subir', await A.waitFor(async () => (await A.meta())[idA]?.d === false));
 await A.filesOpen();
 const itemsA = await A.fileItems();
@@ -133,9 +143,10 @@ await A.setCell('C1', 'Stock');
 check('A: su cambio sube sobre el de B (ver 3, B2 sigue 1800)', await A.waitFor(async () => { const s = (await sheetsInCloud()).find((x) => x.id === idA); return s.ver === 3 && (await cloudContent(idA)).cells.B2 === '1800' && (await cloudContent(idA)).cells.C1 === 'Stock'; }, 10000));
 check('B: recibe C1', await B.waitFor(async () => (await B.files()).find((f) => f.id === idA).cells.C1 === 'Stock', 8000));
 
-// ---------- 4. Sin conexión en A, cambios en los dos lados → copia ----------
+// ---------- 4. Sin conexión en A, cambios en los dos lados → se fusionan (v0.0.14) ----------
 await A.page.evaluate(() => { window.__fssim.offline = true; });
 await A.setCell('A3', 'Mate (A sin conexión)');
+await A.setCell('B3', 'A sin conexión');
 await wait(3500);
 check('A sin conexión: queda "sin subir"', (await A.meta())[idA].d === true);
 await A.filesOpen();
@@ -143,33 +154,64 @@ check('A sin conexión: la nota lo dice', (await A.txt('#files-note')).length > 
 await A.shot('4-sin-conexion');
 await A.filesClose();
 await B.setCell('A4', 'Bombilla (B)');
-check('B: sube (ver 4)', await B.waitFor(async () => (await sheetsInCloud()).find((s) => s.id === idA).ver === 4, 10000));
+await B.setCell('B3', 'B con conexión');
+check('B: sube (ver 4 o más)', await B.waitFor(async () => (await sheetsInCloud()).find((s) => s.id === idA).ver >= 4 && (await cloudContent(idA)).cells.B3 === 'B con conexión', 10000));
 await A.page.evaluate(() => { window.__fssim.offline = false; window.dispatchEvent(new Event('online')); });
-check('A: al volver la conexión queda la de la nube (con A4 de B)', await A.waitFor(async () => (await A.files()).find((f) => f.id === idA).cells.A4 === 'Bombilla (B)', 10000));
-const copia = await A.waitFor(async () => (await A.files()).some((f) => f.name.endsWith('(cambios de este dispositivo)')), 5000);
-check('A: lo suyo quedó en una copia «(cambios de este dispositivo)»', copia);
-const cp = (await A.files()).find((f) => f.name.endsWith('(cambios de este dispositivo)'));
-check('A: la copia tiene A3 y no A4', cp && cp.cells.A3 === 'Mate (A sin conexión)' && !cp.cells.A4);
-check('la copia también sube a la nube', await A.waitFor(async () => (await sheetsInCloud()).some((s) => s.id === cp.id), 10000));
-check('B: recibe la copia', await B.waitFor(async () => (await B.files()).some((f) => f.id === cp.id), 8000));
+check('A: al volver la conexión tiene lo suyo (A3) y lo de B (A4)', await A.waitFor(async () => { const f = (await A.files()).find((x) => x.id === idA); return f.cells.A4 === 'Bombilla (B)' && f.cells.A3 === 'Mate (A sin conexión)'; }, 10000));
+check('nube: lo fusionado sube (A3 y A4)', await A.waitFor(async () => { const c = await cloudContent(idA); return c.cells.A3 === 'Mate (A sin conexión)' && c.cells.A4 === 'Bombilla (B)'; }, 10000));
+check('B: recibe A3 de A', await B.waitFor(async () => (await B.files()).find((f) => f.id === idA).cells.A3 === 'Mate (A sin conexión)', 10000));
+check('A: no quedó sin subir', await A.waitFor(async () => (await A.meta())[idA].d === false, 8000));
+const b3A = (await A.files()).find((f) => f.id === idA).cells.B3; const b3B = (await B.files()).find((f) => f.id === idA).cells.B3;
+check('misma celda (B3): queda una de las dos, igual en A, en B y en la nube', b3A === b3B && b3A === (await cloudContent(idA)).cells.B3 && ['A sin conexión', 'B con conexión'].includes(b3A), `${b3A} / ${b3B}`);
+check('sin copias «(cambios de este dispositivo)»', !(await A.files()).some((f) => /cambios de este dispositivo/.test(f.name)) && (await sheetsInCloud()).length === 1, JSON.stringify((await A.files()).map((f) => f.name)));
+check('A: la planilla abierta muestra A4 (se recargó)', await A.waitFor(async () => (await A.page.$eval('td[data-r="3"][data-c="0"]', (x) => x.textContent).catch(() => '')) === 'Bombilla (B)', 5000));
+await A.shot('4b-fusion');
 
-// ---------- 5. Borrar en B → se borra en A ----------
-await B.filesOpen();
-await B.fileMenu(cp.id, 'Borrar'); await wait(300);
-check('B: el aviso de borrar dice "de tu cuenta y de todos tus dispositivos"', (await B.txt('#dialog-body')).includes('de tu cuenta y de todos tus dispositivos'));
-await B.dialogBtn('Borrar');
-check('nube: la copia se borró (con sus partes)', await B.waitFor(async () => { const d = await fsApi('dump'); return !Object.keys(d).some((k) => k.startsWith(`sheets/${cp.id}`)); }, 8000));
-check('A: la copia se borró', await A.waitFor(async () => !(await A.files()).some((f) => f.id === cp.id), 8000));
+// ---------- 5. Los dos escriben a la vez con conexión (sin esperar al otro) ----------
+await Promise.all([A.setCell('E1', 'de A'), B.setCell('E2', 'de B')]);
+check('a la vez: los dos ven E1 y E2', await A.waitFor(async () => {
+  const fa = (await A.files()).find((x) => x.id === idA); const fb = (await B.files()).find((x) => x.id === idA);
+  return fa.cells.E1 === 'de A' && fa.cells.E2 === 'de B' && fb.cells.E1 === 'de A' && fb.cells.E2 === 'de B';
+}, 15000));
 
-check('nube: una sola copia (sin copias de más) y la principal en ver 4', (await sheetsInCloud()).length === 1 && (await sheetsInCloud())[0].ver === 4, JSON.stringify((await sheetsInCloud()).map((x) => [x.name, x.ver])));
 // ---------- 6. B: «Subir a mi cuenta» de la local vacía ----------
-const localB = (await B.files()).find((f) => f.id !== idA && !(f.name || '').includes('cambios'));
-await B.filesClose(); await B.filesOpen();
+const localB = (await B.files()).find((f) => f.id !== idA);
+await B.filesOpen();
 const menuB = await B.fileMenu(localB.id, 'Subir a mi cuenta');
 check('B: la local tiene «Subir a mi cuenta»', menuB.includes('Subir a mi cuenta'), JSON.stringify(menuB));
 check('B: la local sube', await B.waitFor(async () => (await sheetsInCloud()).some((s) => s.id === localB.id), 8000));
 check('A: recibe la de B', await A.waitFor(async () => (await A.files()).some((f) => f.id === localB.id), 8000));
 await B.filesClose();
+
+// ---------- 6c. Planilla de antes (partes en JSON, como la v0.0.13): se lee y, al cambiarla, pasa a Yjs ----------
+{
+  const old = { rows: 20, cols: 5, cells: { A1: 'Vieja', B1: '7' }, styles: { A1: { b: true } }, colW: { 0: 15 }, rowH: {}, view: 'tabla' };
+  await fsApi('put', { path: 'sheets/vieja1', data: { owner: 'u1', memberIds: ['u1'], name: 'Vieja', created: 1, updated: 1, rows: 20, cols: 5, ver: 1, parts: 1, size: 10, by: 'u1', at: Date.now() } });
+  await fsApi('put', { path: 'sheets/vieja1/parts/0', data: { d: JSON.stringify(old), v: 1 } });
+  // La escucha simulada avisa con el próximo cambio: B toca otra cosa para que lleguen las dos
+  check('vieja: A y B la bajan (JSON)', await A.waitFor(async () => (await A.files()).some((f) => f.id === 'vieja1' && f.cells.A1 === 'Vieja') && (await B.files()).some((f) => f.id === 'vieja1' && f.cells.A1 === 'Vieja'), 12000));
+  await A.page.evaluate(() => localStorage.setItem('planillas-ultimo', 'vieja1'));
+  await A.page.reload({ waitUntil: 'networkidle0' }); await wait(1500);
+  await A.setCell('C1', 'A la pasa a Yjs');
+  check('vieja: al cambiarla en A, la nube pasa a Yjs con todo', await A.waitFor(async () => (await partsKind('vieja1')) === 'y' && (await cloudContent('vieja1')).cells.C1 === 'A la pasa a Yjs' && (await cloudContent('vieja1')).styles.A1.b === true, 10000));
+  check('vieja: B recibe el cambio', await B.waitFor(async () => (await B.files()).find((f) => f.id === 'vieja1').cells.C1 === 'A la pasa a Yjs', 10000));
+  await B.page.evaluate(() => localStorage.setItem('planillas-ultimo', 'vieja1'));
+  await B.page.reload({ waitUntil: 'networkidle0' }); await wait(1500);
+  await B.setCell('D1', 'B fusiona');
+  await A.setCell('E1', 'A fusiona');
+  check('vieja: después se fusiona como las demás', await A.waitFor(async () => { const c = await cloudContent('vieja1'); return c.cells.D1 === 'B fusiona' && c.cells.E1 === 'A fusiona'; }, 12000) && await B.waitFor(async () => (await B.files()).find((f) => f.id === 'vieja1').cells.E1 === 'A fusiona', 10000));
+  // Borrar en B → se borra en A (con sus partes)
+  await B.filesOpen();
+  await B.fileMenu('vieja1', 'Borrar'); await wait(300);
+  check('B: el aviso de borrar dice "de tu cuenta y de todos tus dispositivos"', (await B.txt('#dialog-body')).includes('de tu cuenta y de todos tus dispositivos'));
+  await B.dialogBtn('Borrar');
+  check('nube: la vieja se borró (con sus partes)', await B.waitFor(async () => { const d = await fsApi('dump'); return !Object.keys(d).some((k) => k.startsWith('sheets/vieja1')); }, 8000));
+  check('A: la vieja se borró', await A.waitFor(async () => !(await A.files()).some((f) => f.id === 'vieja1'), 8000));
+  await B.filesClose();
+  for (const d of [A, B]) { await d.page.evaluate((id) => localStorage.setItem('planillas-ultimo', id), idA); await d.page.reload({ waitUntil: 'networkidle0' }); }
+  await wait(1500);
+}
+check('nube: quedan la principal y la de B', (await sheetsInCloud()).length === 2, JSON.stringify((await sheetsInCloud()).map((x) => [x.name, x.ver])));
 
 // ---------- 7. Reglas que rechazan ----------
 await fsApi('deny', { on: true });

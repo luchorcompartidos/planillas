@@ -15,6 +15,9 @@
 //
 // Usa las funciones signedIn(), emailOk(), myEmail() y changed() de las reglas de ANote... (por eso va adentro del
 // mismo "match /databases/..."). No define funciones con esos nombres (Firebase no deja repetirlos).
+// v0.0.14 (sincronización por celda con Yjs): SIN CAMBIOS de reglas. Las partes (sheets/{id}/parts/{n}) guardan ahora el
+// estado Yjs en texto base64 ({ d, v, f: 'y' }) en vez del JSON; las reglas no miran ese contenido.
+// Desde el 2026-11-28 (ANote... v0.5.2) el firestore.rules del repo notas trae este mismo bloque (v0.0.12).
 // OJO: si alguna vez se pegan de nuevo las reglas completas de ANote... (firestore.rules del repo notas), este bloque
 // se pierde y hay que volver a agregarlo (o sumarlo también al firestore.rules de ANote...).
 

@@ -8,18 +8,27 @@
 # una copia en JavaScript de las reglas (firestore-planillas.rules) con la cuenta de cada pedido; POST /__fs/put escribe
 # sin reglas (como la consola de Firebase, por ejemplo control/{uid}).
 # ExcelJS sale del paquete que arma pruebas/xlsx/correr.sh (/tmp/xb/exceljs.mjs); jszip de /opt/npm-tools.
+# Yjs (v0.0.14): su código fuente y el de lib0 bajados con git clone a /tmp/ynm/node_modules (no traen dist).
 set -e
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 D=/tmp/app-prueba; ESB=$(ls /opt/npm-tools/node_modules/@esbuild/linux-x64/bin/esbuild 2>/dev/null || command -v esbuild)
 [ -f /tmp/xb/exceljs.mjs ] || { echo "Primero: bash pruebas/xlsx/correr.sh pruebas/xlsx/ida-vuelta.mjs (arma ExcelJS)"; exit 1; }
+if [ ! -f /tmp/ynm/node_modules/yjs/src/index.js ]; then
+  mkdir -p /tmp/ynm/node_modules
+  git clone -q --depth 1 --branch v13.6.27 https://github.com/yjs/yjs /tmp/ynm/node_modules/yjs
+  git clone -q --depth 1 --branch v0.2.114 https://github.com/dmonad/lib0 /tmp/ynm/node_modules/lib0
+fi
 rm -rf $D && mkdir -p $D && cp -r $REPO/public/* $D/
 S=$REPO/pruebas/app/capacitor-simulado.mjs
 A=""; for m in core app keyboard status-bar filesystem share; do A="$A --alias:@capacitor/$m=$S"; done
-"$ESB" $REPO/src/main.js --bundle --format=esm --splitting --outdir=$D/assets --entry-names=app --log-level=error \
+NODE_PATH=/tmp/ynm/node_modules "$ESB" $REPO/src/main.js --bundle --format=esm --splitting --outdir=$D/assets --entry-names=app --log-level=error \
   --target=chrome94 --define:__APP_VERSION__='"0.0.4-prueba"' $A \
   --alias:firebase/app=$REPO/pruebas/app/firebase-simulado.mjs --alias:firebase/auth=$REPO/pruebas/app/firebase-simulado.mjs \
   --alias:firebase/firestore=$REPO/pruebas/app/firestore-simulado.mjs \
-  --alias:exceljs=/tmp/xb/exceljs.mjs --alias:jszip=/opt/npm-tools/node_modules/jszip/dist/jszip.min.js
+  --alias:yjs=/tmp/ynm/node_modules/yjs/src/index.js --alias:exceljs=/tmp/xb/exceljs.mjs --alias:jszip=/opt/npm-tools/node_modules/jszip/dist/jszip.min.js
+# Para que las pruebas lean el contenido Yjs de la nube simulada (v0.0.14): src/hoja-y.js para Node
+NODE_PATH=/tmp/ynm/node_modules "$ESB" $REPO/src/hoja-y.js --bundle --platform=node --format=esm \
+  --alias:yjs=/tmp/ynm/node_modules/yjs/src/index.js --outfile=/tmp/hoja-y-lib.mjs --log-level=error
 sed -e 's#<script type="module" src="./src/main.js"></script>#<link rel="stylesheet" href="./assets/app.css"><script type="module" src="./assets/app.js"></script>#' \
     -e 's/__APP_VERSION__/0.0.4-prueba/g' $REPO/index.html > $D/index.html
 ls -la $D/assets | head

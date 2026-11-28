@@ -1982,7 +1982,7 @@ function showVersion() {
   const r = release;
   const dev = deviceInfo();
   openDialog(`Planillas v${APP_VERSION}`, `
-    <p>${isNative ? 'App Android' : 'Versión web'} · prueba de concepto (Etapa 2b-2b-2)</p>
+    <p>${isNative ? 'App Android' : 'Versión web'} · prueba de concepto (Etapa 2c-1)</p>
     <p>Fecha de la versión: ${r && r.tag === `v${APP_VERSION}` ? esc(formatDate(r.fileDate)) : 'sin datos'}</p>
     ${r && isNewer(r.tag) ? `<p><b>Hay una versión nueva: ${esc(r.tag)}</b></p>` : ''}
     ${dev ? `<p>Equipo: ${esc(dev)}</p>` : ''}
@@ -2067,9 +2067,10 @@ const nubeHooks = {
     });
     return !!ok;
   },
-  remoteChanged: async (id, isNew, by) => {
+  // quiet (v0.0.14): solo se vuelve a dibujar (lo de acá se fusionó con lo que había llegado), sin aviso
+  remoteChanged: async (id, isNew, by, quiet) => {
     if (isNew) granted(id);
-    if (sheet && sheet.id === id) { await reloadOpen(); snack(`"${sheet.name}" se actualizó con cambios ${by ? `de ${by}` : 'de otro dispositivo'}`); }
+    if (sheet && sheet.id === id) { await reloadOpen(); if (!quiet) snack(`"${sheet.name}" se actualizó con cambios ${by ? `de ${by}` : 'de otro dispositivo'}`); }
     if (id === openWhenArrives) {
       openWhenArrives = null;
       const f = await getFile(id);

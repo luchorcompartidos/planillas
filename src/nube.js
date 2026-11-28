@@ -22,17 +22,24 @@
 //            o: dueño (solo si es de otro), r: mi permiso si es de otro ('edit' | 'view'), on: nombre del dueño,
 //            n: personas con acceso (si es más de 1), q: salir (compartida por otro, borrada acá) } }
 // Sin conexión se sigue trabajando igual; los cambios se suben al volver la conexión.
-// Hasta la Etapa 2c (sincronización por celda) no se fusiona: si la misma planilla cambió en los dos lados, queda la de
-// la nube y lo de este dispositivo pasa a una copia «(cambios de este dispositivo)».
+// Etapa 2c-1 (v0.0.14): sincronización por celda con Yjs (hoja-y.js). Las partes ya no guardan el JSON del contenido
+// sino el estado Yjs de la planilla en base64 (`f: 'y'` en cada parte; hasta PART_Y caracteres). Si la misma planilla
+// cambió en los dos lados, la transacción ve otra `ver`: se baja el estado de la nube, se fusiona con el de acá (celda
+// por celda, formato incluido) y se vuelve a subir. Ya no hace falta la copia «(cambios de este dispositivo)», salvo al
+// pasar de una planilla de antes (JSON, v0.0.13 o anterior) que cambió en los dos lados sin estado Yjs en común.
+// Las partes en JSON (de una versión vieja) se siguen leyendo; la primera vez que se sube desde acá pasan a Yjs.
+// Una versión vieja de la app no entiende las partes Yjs: no las baja ni puede pisarlas (su `ver` queda atrasada).
 import {
   initializeFirestore, memoryLocalCache, doc, collection, query, where, onSnapshot, runTransaction, writeBatch,
   getDoc, getDocs, setDoc, updateDoc, deleteDoc, arrayUnion, arrayRemove, deleteField, serverTimestamp,
 } from 'firebase/firestore';
 import { fbApp, currentUser } from './cuenta.js';
 import { listFiles, getFile, putFile, deleteFile, newId, setStoreHooks, takeChanged } from './store.js';
+import * as HY from './hoja-y.js';
 
 const PART = 300000; // caracteres por parte: aun con acentos (hasta 3 bytes) queda por debajo de 1 MiB
 const MAX_PARTS = 9; // una transacción admite hasta 10 MiB
+const PART_Y = 900000; // base64 (1 byte por carácter): por debajo de 1 MiB por documento
 const CONTENT = ['rows', 'cols', 'cells', 'styles', 'colW', 'rowH', 'view', 'vista'];
 
 let db = null;
@@ -54,6 +61,32 @@ let retry = 0;
 let queue = Promise.resolve(); // todo (lo que llega y lo que se manda) pasa de a uno, en orden
 let state = { error: '', synced: false };
 let lastErrShown = '';
+// Yjs (v0.0.14): documento de cada planilla de la cuenta, el último archivo que guardó main.js (para tomar solo lo que
+// cambió main.js) y los estados por guardar en IndexedDB
+let ys = new Map();
+let prevPut = new Map();
+const yDirty = new Set();
+let yTimer = 0;
+let puts = 0; // cantidad de guardados de main.js (para saber si hubo uno mientras llegaba algo de la nube)
+const yKey = (id) => `${uid}/${id}`;
+function saveY(id, now = false) {
+  yDirty.add(id);
+  clearTimeout(yTimer);
+  if (now) return flushY();
+  yTimer = setTimeout(flushY, 400);
+  return Promise.resolve();
+}
+async function flushY() {
+  clearTimeout(yTimer);
+  const u = uid; const map = ys;
+  const ids = [...yDirty]; yDirty.clear();
+  if (!u) return;
+  for (const id of ids) { const y = map.get(id); if (y) await HY.saveState(`${u}/${id}`, HY.stateBytes(y)); }
+}
+function dropY(id) {
+  ys.delete(id); prevPut.delete(id); yDirty.delete(id);
+  if (uid) HY.dropState(yKey(id));
+}
 
 const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const lsSet = (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch { /* sin lugar */ } };
@@ -94,10 +127,27 @@ export async function start(user, helpers) {
   first = true;
   state = { error: '', synced: false };
   if (!db) db = initializeFirestore(fbApp(), { localCache: memoryLocalCache() });
-  // Cambios hechos sin la nube cargada (por ejemplo, la copia recuperada al abrir la app)
-  for (const id of takeChanged()) { const m = meta[id]; if (m && !m.x) { m.d = true; m.s = (m.s || 0) + 1; } }
-  saveMeta();
+  // Estado Yjs guardado de cada planilla de la cuenta
+  const u = uid;
+  ys = new Map(); prevPut = new Map();
+  for (const id of Object.keys(meta)) {
+    if (meta[id].x) continue;
+    const b = await HY.loadState(`${u}/${id}`);
+    if (uid !== u) return;
+    if (b) { try { ys.set(id, HY.fromBytes(b)); } catch (e) { console.warn('Planillas: estado Yjs roto', id, e); } }
+  }
   setStoreHooks({ put: onLocalPut, del: onLocalDel });
+  // Cambios hechos sin la nube cargada (por ejemplo, la copia recuperada al abrir la app), y los que no llegaron al
+  // estado Yjs (la app se cerró antes de guardarlo): se pasan al documento
+  const changed = new Set(takeChanged());
+  for (const id of changed) { const m = meta[id]; if (m && !m.x) { m.d = true; m.s = (m.s || 0) + 1; } }
+  saveMeta();
+  for (const [id, m] of Object.entries(meta)) {
+    if (m.x || !(m.d || changed.has(id)) || !ys.has(id) || (m.o && m.r !== 'edit')) continue;
+    const f = await getFile(id);
+    if (uid !== u) return;
+    if (f && HY.applyFile(ys.get(id), f)) saveY(id);
+  }
   window.addEventListener('online', onOnline);
   document.addEventListener('visibilitychange', onHidden);
   listen();
@@ -133,7 +183,9 @@ export function stop() {
   setStoreHooks(null);
   window.removeEventListener('online', onOnline);
   document.removeEventListener('visibilitychange', onHidden);
+  flushY();
   uid = null; meta = null; docs = new Map(); invites = [];
+  ys = new Map(); prevPut = new Map();
 }
 
 // «Cerrar sesión»: intenta subir lo pendiente, para y quita del dispositivo las planillas de la cuenta (siguen en la
@@ -144,7 +196,7 @@ export async function leave() {
   const u = uid;
   const ids = Object.keys(meta);
   stop();
-  for (const id of ids) { try { await deleteFile(id, true); } catch { /* nada */ } }
+  for (const id of ids) { try { await deleteFile(id, true); await HY.dropState(`${u}/${id}`); } catch { /* nada */ } }
   lsSet(metaKey(u), null);
   return ids;
 }
@@ -209,9 +261,32 @@ function onLocalPut(file) {
   const m = meta && meta[file.id];
   if (!m || m.x) return;
   if (m.o && m.r !== 'edit') return; // solo puede ver: lo de acá (la vista del Reporte) no se sube
+  puts++;
+  const y = ys.get(file.id);
+  const prev = prevPut.get(file.id) || null;
+  prevPut.set(file.id, file);
+  if (y) {
+    // Solo lo que cambió main.js desde su último guardado: si main.js todavía no recargó lo que llegó de otro
+    // dispositivo, eso no se deshace
+    const n = HY.applyFile(y, file, prev);
+    if (n) saveY(file.id);
+    // El archivo quedó distinto del documento (main.js guardó una copia vieja justo cuando llegaba algo): se corrige
+    if (!HY.sameContent(y, file)) run(() => repair(file.id));
+    if (!n) return; // solo cambió la vista: no hay nada para subir
+  }
   m.d = true; m.s = (m.s || 0) + 1;
   saveMeta();
   schedule(2500); // se juntan los cambios seguidos (escribir varias celdas) en un solo envío
+}
+// Vuelve a escribir el archivo con lo del documento y avisa a main.js (que recarga la planilla si está abierta)
+async function repair(id) {
+  const y = ys.get(id);
+  const f = await getFile(id);
+  if (!y || !f || !uid || HY.sameContent(y, f)) return;
+  const file = { ...f, ...HY.toFile(y), id, view: f.view };
+  await putFile(file, true);
+  prevPut.delete(id);
+  if (H) await Promise.race([H.remoteChanged(id, false, null, true), wait(4000)]);
 }
 function onLocalDel(id) {
   const m = meta && meta[id];
@@ -222,7 +297,7 @@ function onLocalDel(id) {
   schedule(0);
 }
 function onOnline() { schedule(0); if (!unsub && uid) listen(); }
-function onHidden() { if (document.hidden && uid) schedule(0); }
+function onHidden() { if (document.hidden && uid) { flushY(); schedule(0); } }
 
 function schedule(ms) {
   clearTimeout(timer);
@@ -249,13 +324,13 @@ async function pushAll() {
   if (H) H.status();
 }
 
-// Partes del JSON. No se corta en el medio de un par sustituto (emoji y otros fuera del plano básico): un pedazo
-// suelto no es texto válido y Firestore lo guardaría roto.
-function chunks(json) {
+// Partes del texto. No se corta en el medio de un par sustituto (emoji y otros fuera del plano básico): un pedazo
+// suelto no es texto válido y Firestore lo guardaría roto. (El base64 de Yjs no tiene, pero el JSON viejo sí.)
+function chunks(json, size = PART) {
   const out = [];
   let i = 0;
   while (i < json.length) {
-    let j = Math.min(i + PART, json.length);
+    let j = Math.min(i + size, json.length);
     const c = json.charCodeAt(j - 1);
     if (j < json.length && c >= 0xD800 && c <= 0xDBFF) j--;
     out.push(json.slice(i, j));
@@ -264,17 +339,41 @@ function chunks(json) {
   return out.length ? out : ['{}'];
 }
 
+// Documento Yjs para subir una planilla que todavía no lo tiene acá (v0.0.14). Devuelve null si no se puede (queda
+// resuelto de otra forma).
+async function baseFor(id, f, m) {
+  // Documento nuevo, sin nada en común con el de otros dispositivos: queda marcado (yf) hasta que se sube, para no
+  // fusionarlo con otro armado igual en otro lado (cada celda estaría «dos veces» y podría ganar la vieja)
+  const fresh = () => { const y = HY.newDoc(); HY.applyFile(y, f); ys.set(id, y); prevPut.set(id, f); m.yf = 1; saveMeta(); saveY(id); return y; };
+  if (!m.v) return fresh(); // nueva en la nube
+  const snap = await getDoc(doc(db, 'sheets', id));
+  if (!snap.exists()) return fresh();
+  const d = snap.data();
+  const c = await fetchContent(id, d);
+  if (!c || !c.y) return fresh(); // en la nube está en JSON (versión vieja): esta es la primera en pasarla a Yjs
+  if ((d.ver || 0) === m.v) {
+    // La nube está igual que cuando se bajó por última vez: lo de acá va encima, como cambios nuevos
+    const y = HY.fromBytes(c.y);
+    HY.applyFile(y, f);
+    ys.set(id, y); prevPut.set(id, f); saveY(id);
+    return y;
+  }
+  await remoteDoc(id, d); // cambió en los dos lados sin estado en común: lo resuelve remoteDoc (con copia)
+  return null;
+}
+
 async function pushOne(id) {
   const f = await getFile(id);
   const m = meta[id];
   if (!m) return;
-  if (!f) { delete meta[id]; saveMeta(); return; }
+  if (!f) { delete meta[id]; saveMeta(); dropY(id); return; }
   if (m.o && m.r !== 'edit') { m.d = false; saveMeta(); return; } // solo puede ver
+  let y = ys.get(id);
+  if (!y) { y = await baseFor(id, f, m); if (!y || !meta[id]) return; }
   const seq = m.s;
-  const body = {};
-  for (const k of CONTENT) if (f[k] !== undefined) body[k] = f[k];
-  const json = JSON.stringify(body);
-  const parts = chunks(json);
+  const body = HY.toB64(HY.stateBytes(y));
+  const cur0 = HY.toFile(y);
+  const parts = chunks(body, PART_Y);
   if (parts.length > MAX_PARTS) {
     m.big = true; saveMeta();
     H.error(`"${f.name}" es demasiado grande para la nube: queda solo en este dispositivo.`);
@@ -291,14 +390,14 @@ async function pushOne(id) {
     if (cur && rv !== m.v) { conflict = true; return; }
     newVer = Math.max(rv, m.v) + 1;
     const data = {
-      name: f.name || '',
-      created: f.created || Date.now(),
-      updated: f.updated || Date.now(),
-      rows: f.rows || 0,
-      cols: f.cols || 0,
+      name: cur0.name || '',
+      created: cur0.created || Date.now(),
+      updated: cur0.updated || Date.now(),
+      rows: cur0.rows || 0,
+      cols: cur0.cols || 0,
       ver: newVer,
       parts: parts.length,
-      size: json.length,
+      size: body.length,
       by: uid,
       at: serverTimestamp(),
     };
@@ -307,14 +406,15 @@ async function pushOne(id) {
     if (cur) t.update(ref, data); else t.set(ref, { owner: uid, memberIds: [uid], ...data });
     after = cur ? { owner: cur.owner, memberIds: cur.memberIds || [], roles: cur.roles || {}, members: cur.members || {}, name: data.name }
       : { owner: uid, memberIds: [uid], roles: {}, members: {}, name: data.name };
-    parts.forEach((d, i) => t.set(doc(db, 'sheets', id, 'parts', String(i)), { d, v: newVer }));
+    parts.forEach((d, i) => t.set(doc(db, 'sheets', id, 'parts', String(i)), { d, v: newVer, f: 'y' }));
     for (let i = parts.length; i < (cur ? cur.parts || 0 : 0); i++) t.delete(doc(db, 'sheets', id, 'parts', String(i)));
   });
   if (gone) return;
   if (conflict) {
-    // Cambió en otro dispositivo: se trae la de la nube (y lo de acá queda en una copia)
+    // Cambió en otro dispositivo: se baja lo de la nube, se fusiona con lo de acá y se vuelve a subir
     const snap = await getDoc(ref);
     if (snap.exists()) await remoteDoc(id, snap.data());
+    if (meta[id] && meta[id].d) schedule(300);
     return;
   }
   const mm = meta && meta[id];
@@ -323,6 +423,7 @@ async function pushOne(id) {
   if (after) docs.set(id, after);
   if (!had && after) H.shared(id); // ya se puede compartir (la hoja «Compartir» abierta se redibuja)
   mm.v = newVer;
+  delete mm.yf;
   if (mm.s === seq) mm.d = false;
   saveMeta();
 }
@@ -334,7 +435,7 @@ async function pushDelete(id) {
     try { await updateDoc(ref, { memberIds: arrayRemove(uid), [`roles.${uid}`]: deleteField(), [`members.${uid}`]: deleteField() }); } catch (e) {
       if (e?.code !== 'not-found' && e?.code !== 'permission-denied') throw e; // ya no está o ya no tenía acceso
     }
-    delete meta[id]; docs.delete(id);
+    delete meta[id]; docs.delete(id); dropY(id);
     saveMeta();
     return;
   }
@@ -351,7 +452,7 @@ async function pushDelete(id) {
       for (const x of inv.docs) await deleteDoc(x.ref);
     } catch (e) { console.warn('Nube: invitaciones de una planilla borrada', e); }
   }
-  delete meta[id]; docs.delete(id);
+  delete meta[id]; docs.delete(id); dropY(id);
   saveMeta();
 }
 
@@ -388,6 +489,8 @@ async function onSnapshotData(snap, u) {
   H.status();
 }
 
+// Contenido de la nube: { y: bytes del estado Yjs } (v0.0.14) o { json: objeto } (partes de antes). null si no está
+// completo (llega en el próximo aviso) o no se entiende.
 async function fetchContent(id, d) {
   for (let i = 0; i < 3; i++) {
     const ps = await getDocs(collection(db, 'sheets', id, 'parts'));
@@ -395,7 +498,11 @@ async function fetchContent(id, d) {
     ps.forEach((p) => { arr[Number(p.id)] = p.data(); });
     const mine = arr.slice(0, d.parts || 1);
     if (mine.length === (d.parts || 1) && mine.every((x) => x && x.v === d.ver)) {
-      try { return JSON.parse(mine.map((x) => x.d).join('')); } catch { return null; }
+      const text = mine.map((x) => x.d).join('');
+      try {
+        if (mine[0].f === 'y') return { y: HY.fromB64(text) };
+        return { json: JSON.parse(text) };
+      } catch { return null; }
     }
     if (mine.some((x) => x && x.v > d.ver)) return null; // ya hay una más nueva: llega en el próximo aviso
     await wait(800);
@@ -432,6 +539,7 @@ async function remoteDoc(id, d) {
         const local = await getFile(id);
         if (local) await keepCopy(local, `${local.name} (mis cambios)`);
         m0.d = false; m0.v = 0; // se vuelve a bajar la de la nube
+        dropY(id);
       }
       saveMeta();
       H.shared(id);
@@ -440,24 +548,56 @@ async function remoteDoc(id, d) {
   if (m0 && (d.ver || 0) <= m0.v) return; // ya la tenemos (o es lo que mandó este mismo dispositivo)
   const content = await fetchContent(id, d);
   if (!content || !uid) return;
-  await H.flush(); // lo que se está escribiendo pasa al archivo antes de decidir
+  await H.flush(); // lo que se está escribiendo pasa al archivo (y al documento Yjs) antes de fusionar
   const m = meta[id];
   if (m && m.x) return;
   const local = await getFile(id);
-  if (m && m.d && local) {
-    // Cambió en los dos lados: lo de este dispositivo queda en una copia (hasta la Etapa 2c, que fusiona por celda)
-    const copy = await keepCopy(local, `${local.name} (cambios de este dispositivo)`);
-    H.conflict(local.name, copy.name);
+  const canEdit = !(m && m.o && m.r !== 'edit');
+  let y = ys.get(id);
+  if (y && m && m.yf) { dropY(id); y = null; } // armado acá sin base común: no se fusiona (ver baseFor)
+  let keep = false; // quedan cambios de acá sin subir (fusionados): se vuelve a subir
+  if (content.y) {
+    if (y) {
+      if (m && m.d && local && canEdit) HY.applyFile(y, local, prevPut.get(id) || null); // por las dudas, lo último de acá
+      HY.merge(y, content.y);
+      keep = !!(m && m.d && canEdit);
+    } else {
+      // Sin documento acá: si había cambios sin subir no hay con qué fusionarlos (solo pasa con planillas de antes)
+      if (m && m.d && local && canEdit) {
+        const copy = await keepCopy(local, `${local.name} (cambios de este dispositivo)`);
+        H.conflict(local.name, copy.name);
+      }
+      y = HY.fromBytes(content.y);
+      ys.set(id, y);
+    }
+  } else {
+    // Partes en JSON (subidas por una versión vieja): reemplazan, como hasta la v0.0.13
+    if (m && m.d && local && canEdit) {
+      const copy = await keepCopy(local, `${local.name} (cambios de este dispositivo)`);
+      H.conflict(local.name, copy.name);
+    }
+    // Sin documento Yjs: se arma desde la nube cuando alguien la suba con la versión nueva
+    if (y) dropY(id);
+    y = HY.newDoc();
+    HY.applyFile(y, { name: d.name || 'Planilla', created: d.created, updated: d.updated, ...content.json }, null, HY.REMOTE);
   }
-  const file = { id, name: d.name || 'Planilla', created: d.created || Date.now(), updated: d.updated || Date.now(), ...content };
+  const merged = HY.toFile(y);
+  const file = { ...(local || {}), ...merged, id };
   if (local && local.view) file.view = local.view; // la vista (Reporte, Ficha, Grilla) es de cada dispositivo
+  else if (content.json && content.json.view) file.view = content.json.view;
+  else delete file.view;
+  const before = puts;
   await putFile(file, true);
-  meta[id] = { v: d.ver || 0, d: false, s: 0 };
+  if (ys.get(id) === y) await saveY(id, true);
+  meta[id] = keep ? { ...m, v: d.ver || 0 } : { v: d.ver || 0, d: false, s: 0 };
   applyShare(meta[id], d);
   saveMeta();
+  if (keep) schedule(300);
   const mem = d.members || {};
   const by = d.by && d.by !== uid ? (mem[d.by]?.name || mem[d.by]?.email || 'otra persona') : null;
-  H.remoteChanged(id, !local, by);
+  await Promise.race([H.remoteChanged(id, !local, by), wait(4000)]);
+  // main.js ya tiene lo fusionado (si no guardó nada en el medio): es la base para sus próximos cambios
+  if (puts === before) prevPut.set(id, file);
 }
 // Copia mía (nueva, en la cuenta) de una planilla, para no perder lo de este dispositivo
 async function keepCopy(local, name) {
@@ -482,13 +622,15 @@ async function remoteRemoved(id) {
     delete meta[id];
     saveMeta();
     await deleteFile(id, true);
+    dropY(id);
     H.remoteDeleted(id, { unshared: true, name: local ? local.name : '', copy: copy ? copy.name : '' });
     return;
   }
-  if (meta[id] && meta[id].d) { meta[id] = { v: 0, d: true, s: 1 }; saveMeta(); schedule(0); return; } // con cambios: se vuelve a subir
+  if (meta[id] && meta[id].d) { meta[id] = { v: 0, d: true, s: 1 }; saveMeta(); dropY(id); schedule(0); return; } // con cambios: se vuelve a subir
   delete meta[id];
   saveMeta();
   await deleteFile(id, true);
+  dropY(id);
   H.remoteDeleted(id);
 }
 
