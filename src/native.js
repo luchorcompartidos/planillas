@@ -93,3 +93,18 @@ export async function clipboardRead() {
   }
   try { return await navigator.clipboard.readText(); } catch { return null; }
 }
+
+// Enviar un link (v0.0.12): en Android, el menú «Compartir» del sistema (@capacitor/share, ya instalado); en la web,
+// navigator.share si está (celulares). Devuelve false si no hay cómo (la PC: queda «Copiar link»).
+export const canShareText = () => isNative || typeof navigator.share === 'function';
+export async function shareText(title, text, url) {
+  try {
+    if (isNative) {
+      const { Share } = await import('@capacitor/share');
+      await Share.share({ title, text, url, dialogTitle: 'Enviar link' });
+      return true;
+    }
+    if (typeof navigator.share === 'function') { await navigator.share({ title, text, url }); return true; }
+  } catch { /* cancelado */ }
+  return false;
+}

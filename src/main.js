@@ -21,7 +21,7 @@
 import './styles.css';
 import { APP_VERSION, CHANGELOG_URL, getLatestRelease, isNewer, formatDate } from './version.js';
 import {
-  initNative, isNative, setStatusBar, minimizeApp, deviceInfo, deliverFile, clipboardWrite, clipboardRead,
+  initNative, isNative, setStatusBar, minimizeApp, deviceInfo, deliverFile, clipboardWrite, clipboardRead, canShareText, shareText,
 } from './native.js';
 import { colName, parseRef, ref, isNum } from './refs.js';
 import { initCuenta, cuentaUser, nubeInfo, nubeAdopt, nubeIsAccount, nubeMod, openAccount } from './cuenta-ui.js';
@@ -1870,6 +1870,7 @@ $('btn-file-menu').addEventListener('click', () => {
   showMenu(sheet.name, [
     ...(role === 'owner' || (!role && cuentaUser()) ? [{ label: 'Compartir…', fn: () => showShare(sheet.id) }] : role ? [{ label: 'Personas con acceso…', fn: () => showShare(sheet.id) }] : []),
     ...(nInv ? [{ label: `Invitaciones (${nInv})`, fn: showInvites }] : []),
+    ...(requestsNow.length ? [{ label: `Pedidos de acceso (${requestsNow.length})`, fn: () => showRequests() }] : []),
     ...(role || nInv || cuentaUser() ? ['-'] : []),
     { label: 'Configurar vista del Reporte…', fn: openConfig },
     ...(grupos ? [{ label: 'Plegar todos los grupos', fn: () => foldAll(true) }, { label: 'Desplegar todos los grupos', fn: () => foldAll(false) }] : []),
@@ -2018,6 +2019,7 @@ initNative({
 });
 setStatusBar('#1E7B4F', true);
 
+let started = false; // la primera planilla ya se abrió (para el link, v0.0.12)
 async function start() {
   try { await recoverPending(); } catch { /* sin copia pendiente */ }
   let files = [];
@@ -2027,6 +2029,8 @@ async function start() {
   let f = files.find((x) => x.id === last) || files[0];
   if (!f) f = await firstFile();
   await openFile(f);
+  started = true;
+  handleLink();
 }
 // ---------- Nube (v0.0.10): lo que nube.js le pide a la app ----------
 async function reloadOpen() {
@@ -2064,6 +2068,7 @@ const nubeHooks = {
     return !!ok;
   },
   remoteChanged: async (id, isNew, by) => {
+    if (isNew) granted(id);
     if (sheet && sheet.id === id) { await reloadOpen(); snack(`"${sheet.name}" se actualizó con cambios ${by ? `de ${by}` : 'de otro dispositivo'}`); }
     if (id === openWhenArrives) {
       openWhenArrives = null;
@@ -2086,6 +2091,8 @@ const nubeHooks = {
     if (shareOpen === id) drawShare();
   },
   invites: (list) => paintInvites(list),
+  requests: (list) => paintRequests(list),
+  ready: () => handleLink(),
   removedMany: async (ids) => {
     if (sheet && ids.includes(sheet.id)) await openOther();
     if (filesOpen()) await renderFiles();
@@ -2180,7 +2187,7 @@ function shareErr(e, what) {
   const c = e?.code || '';
   if (c === 'unavailable') return `Sin conexión: no se pudo ${what}. Probá cuando tengas internet.`;
   if (c === 'gone') return 'Esa planilla ya no existe (la borró el dueño).';
-  if (c === 'permission-denied') return `La nube no dejó ${what}. ¿Están pegadas en Firebase las reglas nuevas de Planillas (v0.0.11)?`;
+  if (c === 'permission-denied') return `La nube no dejó ${what}. ¿Están pegadas en Firebase las reglas nuevas de Planillas (v0.0.12)?`;
   return `No se pudo ${what} (${c || e?.message || 'error'})`;
 }
 
@@ -2238,7 +2245,14 @@ function drawShare() {
       <div class="sh-txt"><b>${esc(p.email)}</b><small>Invitación sin aceptar · ${ROLE_TXT[p.role]}</small></div>
       <button class="sh-x" type="button" data-cancelar="${esc(p.id)}" aria-label="Cancelar la invitación a ${esc(p.email)}">✕</button>
     </div>`).join('') : '');
-  body.innerHTML = `<p class="dialog-sub"><b>${esc(name)}</b></p><div class="sh-list">${rows}</div>${owner ? `
+  const reqs = owner ? requestsNow.filter((q) => q.sheetId === id) : [];
+  const link = N.linkFor(id);
+  const linkHtml = link ? `
+    <div class="sh-link">
+      <button class="text-btn" id="sh-copy" type="button">🔗 Copiar link</button>${canShareText() ? '<button class="text-btn" id="sh-send" type="button">Enviar link…</button>' : ''}
+    </div>
+    <p class="dialog-sub">${owner ? 'Quien abra el link con su cuenta y no tenga acceso te lo puede pedir (lo ves acá y en una banda arriba).' : 'Quien abra el link y no tenga acceso se lo puede pedir al dueño.'}</p>` : '';
+  body.innerHTML = `<p class="dialog-sub"><b>${esc(name)}</b></p>${reqs.length ? `<p class="sh-head">Pedidos de acceso</p><div class="sh-list">${reqRowsHtml(reqs, false)}</div><p class="sh-head">Con acceso</p>` : ''}<div class="sh-list">${rows}</div>${linkHtml}${owner ? `
     <div class="sh-form">
       <input class="dialog-input" id="sh-mail" type="email" placeholder="Correo de la persona" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="email" value="${esc(keepMail)}">
       <select id="sh-role" aria-label="Permiso"><option value="edit"${keepRole === 'edit' ? ' selected' : ''}>Puede editar</option><option value="view"${keepRole === 'view' ? ' selected' : ''}>Solo puede ver</option></select>
@@ -2278,12 +2292,184 @@ function drawShare() {
     go.addEventListener('click', send);
     body.querySelector('#sh-mail').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); send(); } });
   }
+  wireReqRows(body, reqs, drawShare);
+  const cp = body.querySelector('#sh-copy');
+  if (cp) cp.addEventListener('click', async () => { snack((await clipboardWrite(link)) ? 'Link copiado' : 'No se pudo copiar el link'); });
+  const sd = body.querySelector('#sh-send');
+  if (sd) sd.addEventListener('click', () => shareText(name || 'Planilla', name ? `«${name}» en Planillas` : 'Planilla', link));
   const leave = body.querySelector('#sh-leave');
   if (leave) leave.addEventListener('click', async () => {
     const f = (await getFile(id)) || { id, name };
     closeDialog();
     await removeFile(f);
   });
+}
+
+// ---------- Link con pedido de acceso (Etapa 2b-2b-1, v0.0.12), como el de ANote... ----------
+// El link (⋮ → Compartir → Copiar link) es https://luchorcompartidos.github.io/planillas/#/planilla/{id}?o={dueño}.
+// Al abrirlo: si la tengo, se abre; si no tengo acceso, «Pedir acceso» (con la cuenta y el correo verificado); sin
+// sesión, se pide iniciarla (el link queda guardado un día en `planillas-link` y sigue después del inicio de sesión).
+// Pedidos que hice: `planillas-pedidos` (ids), para avisar «Te dieron acceso» cuando la planilla llega.
+const LINK_KEY = 'planillas-link';
+const ASKED_KEY = 'planillas-pedidos';
+const lsJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const lsPut = (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch { /* nada */ } };
+function takeHashLink() {
+  const m = /^#\/planilla\/([^?&/]+)(?:\?o=([^&]+))?/.exec(location.hash || '');
+  if (!m) return;
+  try { history.replaceState(null, '', location.pathname + location.search); } catch { /* nada */ }
+  lsPut(LINK_KEY, { id: decodeURIComponent(m[1]), owner: m[2] ? decodeURIComponent(m[2]) : '', at: Date.now() });
+}
+takeHashLink();
+window.addEventListener('hashchange', () => { takeHashLink(); handleLink(); });
+let linkBusy = false;
+async function handleLink() {
+  const L = lsJson(LINK_KEY, null);
+  if (!L || !L.id || linkBusy || !started) return;
+  if (Date.now() - (L.at || 0) > 86400000) { lsPut(LINK_KEY, null); return; }
+  linkBusy = true;
+  try {
+    const user = cuentaUser();
+    const N = nubeMod();
+    const local = await getFile(L.id).catch(() => null);
+    if (local && (!user || (N && N.role(L.id)))) { lsPut(LINK_KEY, null); if (!sheet || sheet.id !== L.id) { hideFiles(); await openFile(local); } return; }
+    if (!user) {
+      let hadSession = false;
+      try { hadSession = !!localStorage.getItem('planillas-cuenta'); } catch { /* nada */ }
+      if (hadSession) return; // se está recuperando la sesión: sigue cuando llega la nube (ready)
+      if (dialogDone) closeDialog();
+      openDialog('Planilla compartida', '<p>Abriste el link de una planilla. Para verla (o pedir acceso), iniciá sesión con tu cuenta: es la misma de ANote....</p>',
+        [{ label: 'Ahora no', value: null }, { label: 'Iniciar sesión', value: 'login' }]);
+      dialogDone = (v) => { if (v === 'login') openAccount(); else lsPut(LINK_KEY, null); };
+      return;
+    }
+    if (!N || !N.isReady()) return; // sigue en ready
+    const st = await N.checkLink(L.id);
+    if (st === 'offline') { snack('Sin conexión: el link de la planilla se abre cuando vuelva'); return; }
+    lsPut(LINK_KEY, null);
+    if (st === 'member') {
+      const f = await getFile(L.id);
+      if (f) { hideFiles(); await openFile(f); } else { openWhenArrives = L.id; snack('Abriendo la planilla…'); }
+      return;
+    }
+    if (st === 'gone') { openDialog('Planilla compartida', '<p>Esa planilla ya no existe (la borró el dueño) o el link está incompleto.</p>'); return; }
+    showNoAccess(L.id, L.owner);
+  } catch (e) {
+    console.warn('Link', e);
+    snack(shareErr(e, 'abrir el link'));
+  } finally { linkBusy = false; }
+}
+async function showNoAccess(id, owner) {
+  const N = nubeMod();
+  if (dialogDone) closeDialog();
+  const info = nubeInfo();
+  if (info && !info.verified) {
+    openDialog('No tenés acceso a esta planilla', '<p>Para pedirle acceso al dueño, primero verificá tu correo (botón de cuenta, arriba → «Ya lo verifiqué»). Después volvé a abrir el link.</p>',
+      [{ label: 'Cerrar', value: null }, { label: 'Mi cuenta', value: 'acc' }]);
+    dialogDone = (v) => { if (v === 'acc') openAccount(); };
+    return;
+  }
+  if (!owner) { openDialog('No tenés acceso a esta planilla', '<p>Pedile al dueño que te la comparta (el link está incompleto: le falta el dueño).</p>'); return; }
+  const asked = lsJson(ASKED_KEY, []);
+  const ok = await ask({
+    title: 'No tenés acceso a esta planilla',
+    text: asked.includes(id)
+      ? 'Ya pediste acceso: el dueño lo ve al abrir Planillas. ¿Volver a pedirlo?'
+      : 'Podés pedirle acceso al dueño. Cuando te lo dé, la planilla aparece en Mis planillas → «Compartidas conmigo».',
+    ok: 'Pedir acceso',
+  });
+  if (!ok || !N) return;
+  try {
+    await N.requestAccess(id, owner);
+    lsPut(ASKED_KEY, [...new Set([...asked, id])].slice(-50));
+    snack('Pedido enviado. Te avisamos cuando te den acceso');
+  } catch (e) {
+    snack(e?.code === 'permission-denied' ? 'No se pudo pedir acceso: la planilla no existe o el link está incompleto' : shareErr(e, 'pedir acceso'));
+  }
+}
+// Me dieron acceso a una planilla que pedí
+function granted(id) {
+  const asked = lsJson(ASKED_KEY, []);
+  if (!asked.includes(id)) return;
+  lsPut(ASKED_KEY, asked.filter((x) => x !== id));
+  if (openWhenArrives === id) return;
+  getFile(id).then((f) => {
+    if (f) snack(`Te dieron acceso a "${f.name}"`, 'Abrir', async () => { hideFiles(); await openFile(f); });
+  }).catch(() => {});
+}
+
+// Pedidos de acceso a mis planillas: banda arriba, ⋮ → Pedidos de acceso y la hoja «Compartir» de cada una
+let requestsNow = [];
+let requestsOpen = false;
+const reqSheetName = (sid) => (showFiles.list || []).find((f) => f.id === sid)?.name || (sheet && sheet.id === sid ? sheet.name : '') || 'una planilla';
+function paintRequests(list) {
+  requestsNow = list || [];
+  const b = $('requests-banner');
+  b.hidden = !requestsNow.length;
+  if (requestsNow.length) {
+    const r = requestsNow[0];
+    $('requests-text').textContent = requestsNow.length === 1
+      ? `${r.name || r.email} pidió acceso a «${reqSheetName(r.sheetId)}»`
+      : `${requestsNow.length} pedidos de acceso a tus planillas`;
+  }
+  if (!$('dialog').hidden && requestsOpen) drawRequests();
+  if (!$('dialog').hidden && shareOpen) drawShare();
+}
+$('requests-action').addEventListener('click', () => showRequests());
+function reqRowsHtml(list, withSheet) {
+  return list.map((r) => `
+    <div class="sh-row req">
+      <span class="avatar">${esc((r.name || r.email || '?')[0].toUpperCase())}</span>
+      <div class="sh-txt"><b>${esc(r.name || r.email)}</b><small>${esc(r.email || '')}${withSheet ? ` · «${esc(reqSheetName(r.sheetId))}»` : ''}</small></div>
+      <div class="req-acts">
+        <select data-req-rol="${esc(r.id)}" aria-label="Permiso para ${esc(r.name || r.email)}"><option value="edit">Puede editar</option><option value="view">Solo puede ver</option></select>
+        <button class="text-btn" type="button" data-req-no="${esc(r.id)}">Rechazar</button>
+        <button class="cta-btn" type="button" data-req-si="${esc(r.id)}">Dar acceso</button>
+      </div>
+    </div>`).join('');
+}
+function wireReqRows(body, list, redraw) {
+  const N = nubeMod();
+  body.querySelectorAll('[data-req-si]').forEach((b) => b.addEventListener('click', async () => {
+    const r = list.find((x) => x.id === b.dataset.reqSi);
+    if (!r || !N) return;
+    const rol = body.querySelector(`[data-req-rol="${CSS.escape(r.id)}"]`).value;
+    b.disabled = true;
+    try {
+      await N.approveRequest(r, rol);
+      requestsNow = requestsNow.filter((x) => x.id !== r.id);
+      paintRequests(requestsNow);
+      snack(`Acceso dado a ${r.name || r.email} (${ROLE_TXT[rol].toLowerCase()})`);
+      redraw();
+    } catch (e) { b.disabled = false; snack(shareErr(e, 'dar acceso')); }
+  }));
+  body.querySelectorAll('[data-req-no]').forEach((b) => b.addEventListener('click', async () => {
+    const r = list.find((x) => x.id === b.dataset.reqNo);
+    if (!r || !N) return;
+    try {
+      await N.declineRequest(r);
+      requestsNow = requestsNow.filter((x) => x.id !== r.id);
+      paintRequests(requestsNow);
+      snack('Pedido rechazado');
+      redraw();
+    } catch (e) { snack(shareErr(e, 'rechazar el pedido')); }
+  }));
+}
+function showRequests() {
+  if (dialogDone) closeDialog();
+  stopShareWatch();
+  requestsOpen = true;
+  openDialog('Pedidos de acceso', '<div id="req-body"></div>', [{ label: 'Cerrar', value: null }]);
+  dialogDone = () => { requestsOpen = false; };
+  drawRequests();
+}
+function drawRequests() {
+  const body = $('req-body');
+  if (!body) return;
+  body.innerHTML = requestsNow.length
+    ? `<div class="sh-list">${reqRowsHtml(requestsNow, true)}</div><p class="dialog-sub">Elegí el permiso de cada persona antes de «Dar acceso». La planilla le aparece en «Compartidas conmigo».</p>`
+    : '<p>No hay pedidos pendientes.</p>';
+  wireReqRows(body, requestsNow.slice(), drawRequests);
 }
 
 start();

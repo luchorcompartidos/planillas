@@ -1,4 +1,4 @@
-// ===== Planillas (repo luchorcompartidos/planillas) — bloque de reglas de Firestore (v0.0.10; compartir desde la v0.0.11) =====
+// ===== Planillas (repo luchorcompartidos/planillas) — bloque de reglas de Firestore (v0.0.10; compartir desde la v0.0.11; link con pedido de acceso desde la v0.0.12) =====
 //
 // Planillas usa el mismo proyecto de Firebase que ANote... (notas-pro-2026), así que las reglas son UN SOLO archivo
 // en la consola. Este bloque se AGREGA a las reglas de ANote..., sin tocar nada de lo de ANote...:
@@ -7,9 +7,10 @@
 //   2. Ir al final y buscar el bloque de ANote... que empieza con  match /users/{uid}/{document=**} {
 //      Después de su  }  quedan dos  }  más (los de "match /databases/..." y "service cloud.firestore").
 //   3. Pegar todo lo que está entre las dos líneas "PEGAR DESDE ACÁ" / "HASTA ACÁ" justo ANTES de esos dos  }  finales.
-//      SI YA ESTÁ el bloque de la v0.0.10 (empieza con  // Planillas (v0.0.10)  o con  function sheetPath ),
-//      REEMPLAZARLO entero por este: borrar desde  function sheetPath  hasta el  }  que cierra  match /sheets/{sheetId}
-//      y pegar este en su lugar (no tiene que quedar dos veces  function sheetPath : Firebase no deja publicar).
+//      SI YA ESTÁ un bloque anterior de Planillas (empieza con  // Planillas (v0.0.1…)  o con  function sheetPath ),
+//      REEMPLAZARLO entero por este: borrar desde ese comentario (o  function sheetPath ) hasta el último  }  de
+//      Planillas (el que cierra  match /sheetInvites/{inviteId}  desde la v0.0.11, o  match /sheets/{sheetId}  en la
+//      v0.0.10) y pegar este en su lugar (no tiene que quedar dos veces  function sheetPath : Firebase no deja publicar).
 //   4. Publicar.
 //
 // Usa las funciones signedIn(), emailOk(), myEmail() y changed() de las reglas de ANote... (por eso va adentro del
@@ -18,9 +19,10 @@
 // se pierde y hay que volver a agregarlo (o sumarlo también al firestore.rules de ANote...).
 
     // ----- PEGAR DESDE ACÁ -----
-    // Planillas (v0.0.11): planillas guardadas en la nube y compartidas. Cada una tiene su dueño (owner), sus
+    // Planillas (v0.0.12): planillas guardadas en la nube y compartidas. Cada una tiene su dueño (owner), sus
     // miembros (memberIds), el permiso de cada uno (roles: 'edit' o 'view') y nombre/correo (members).
     // El contenido va en partes: sheets/{id}/parts/{n}. Invitaciones: sheetInvites/{idDeLaPlanilla}_{correo}.
+    // Pedidos de acceso desde el link: sheetRequests/{idDeLaPlanilla}_{uid}.
     function sheetPath(sheetId) {
       return /databases/$(database)/documents/sheets/$(sheetId);
     }
@@ -85,5 +87,18 @@
         && request.resource.data.email == request.resource.data.email.lower()
         && request.resource.data.role in ['edit', 'view'];
       allow delete: if signedIn() && ((emailOk() && resource.data.email == myEmail()) || resource.data.from == request.auth.uid);
+    }
+    // Pedidos de acceso de Planillas (desde el link): los crea quien pide (con su correo verificado: el dueño decide por
+    // el correo), con el dueño verdadero de la planilla; los ven y los borran quien pidió y el dueño. Aprobar = el dueño
+    // agrega a la persona a memberIds (lo permite la regla de update de sheets) y borra el pedido.
+    match /sheetRequests/{reqId} {
+      allow create, update: if signedIn() && emailOk()
+        && request.resource.data.uid == request.auth.uid
+        && reqId == request.resource.data.sheetId + '_' + request.auth.uid
+        && request.resource.data.email == myEmail()
+        && request.resource.data.keys().hasOnly(['sheetId', 'owner', 'uid', 'name', 'email', 'created'])
+        && exists(sheetPath(request.resource.data.sheetId))
+        && get(sheetPath(request.resource.data.sheetId)).data.owner == request.resource.data.owner;
+      allow read, delete: if signedIn() && (resource.data.uid == request.auth.uid || resource.data.owner == request.auth.uid);
     }
     // ----- HASTA ACÁ -----

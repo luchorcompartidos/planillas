@@ -10,6 +10,7 @@
 //   sheets/{id}/parts/{n} = { d: pedazo del JSON del contenido, v: ver }   (n = 0, 1, …)
 //   sheetInvites/{id}_{correo} = { sheetId, email, role, from, fromName, fromEmail, sheetName, status, created }
 //     (las ve quien tiene ese correo, verificado; las acepta agregándose a memberIds con el permiso de la invitación)
+//   sheetRequests/{id}_{uid} = { sheetId, owner, uid, name, email, created }   (v0.0.12: pedidos de acceso desde el link)
 // El contenido (cells, styles, colW, rowH, view, vista) va aparte, en partes de hasta PART caracteres, así la lista
 // (la consulta por memberIds) baja poco y una planilla grande no pasa el límite de 1 MiB por documento.
 // `ver` sube en 1 con cada envío (transacción): si la nube tiene otra `ver` que la última que vio este dispositivo,
@@ -37,7 +38,8 @@ const CONTENT = ['rows', 'cols', 'cells', 'styles', 'colW', 'rowH', 'view', 'vis
 let db = null;
 let uid = null;
 let H = null; // ayudas de main.js: flush, askUpload, remoteChanged, remoteDeleted, removedMany, conflict, error, status,
-//                shared (cambió quién tiene acceso o mi permiso), invites (lista de invitaciones), revoked (cuenta-ui.js)
+//                shared (cambió quién tiene acceso o mi permiso), invites (lista de invitaciones), revoked (cuenta-ui.js),
+//                requests (pedidos de acceso a mis planillas, v0.0.12), ready (primera lista de la nube, v0.0.12)
 let me = null; // { uid, name, email, verified }
 let docs = new Map(); // id → datos chicos de la planilla en la nube (dueño, miembros, permisos), sin el contenido
 let invites = [];
@@ -100,6 +102,7 @@ export async function start(user, helpers) {
   document.addEventListener('visibilitychange', onHidden);
   listen();
   listenInvites();
+  listenRequests();
   watchControl(user);
   schedule(0);
   await askUploadOnce();
@@ -123,6 +126,7 @@ export function stop() {
   if (unsub) { try { unsub(); } catch { /* nada */ } }
   unsub = null;
   stopInvites();
+  stopRequests();
   if (unsubCtl) { try { unsubCtl(); } catch { /* nada */ } }
   unsubCtl = null;
   clearTimeout(timer); clearTimeout(retry);
@@ -155,7 +159,7 @@ export function info() {
     if (m.d) dirty.add(id);
     if (m.o || m.n > 1) shared.set(id, { role: m.o ? (m.r || 'view') : 'owner', ownerName: m.on || '', n: m.n || 1 });
   }
-  return { ids, dirty, shared, invites: invites.length, verified: !!(me && me.verified), error: state.error, synced: state.synced, offline: offline() };
+  return { ids, dirty, shared, invites: invites.length, requests: requests.length, verified: !!(me && me.verified), error: state.error, synced: state.synced, offline: offline() };
 }
 // Mi permiso en una planilla de la cuenta: 'owner' (mía), 'edit' o 'view' (compartida por otro). null si no es de la cuenta.
 export function role(id) {
@@ -378,6 +382,7 @@ async function onSnapshotData(snap, u) {
     const ids = new Set(snap.docs.map((x) => x.id));
     for (const [id, m] of Object.entries(meta)) if (!ids.has(id) && !m.x && m.v > 0) await remoteRemoved(id);
     state.synced = true;
+    if (H.ready) setTimeout(() => { if (uid === u && H) H.ready(); }, 0);
   }
   if (!snap.metadata || !snap.metadata.fromCache) setError(null);
   H.status();
@@ -415,6 +420,7 @@ function applyShare(m, d) {
 }
 async function remoteDoc(id, d) {
   docs.set(id, { owner: d.owner, memberIds: d.memberIds || [], roles: d.roles || {}, members: d.members || {}, name: d.name || '' });
+  pruneRequests();
   const m0 = meta[id];
   if (m0 && m0.x) return; // se borró acá: la nube se borra en el próximo envío
   if (m0) {
@@ -593,6 +599,84 @@ export async function acceptInvite(inv) {
   await deleteDoc(doc(db, 'sheetInvites', inv.id));
 }
 export async function declineInvite(inv) { need(); await deleteDoc(doc(db, 'sheetInvites', inv.id)); }
+
+// ---------- Link con pedido de acceso (Etapa 2b-2b-1, v0.0.12), como el de ANote... ----------
+// Link: https://luchorcompartidos.github.io/planillas/#/planilla/{id}?o={uid del dueño}
+// Quien lo abre sin acceso pide acceso: sheetRequests/{idDeLaPlanilla}_{uid} = { sheetId, owner, uid, name, email,
+// created } (con el correo verificado: el dueño decide por el correo). El dueño los ve (consulta por owner) y aprueba
+// —se agrega a la persona a memberIds con el permiso elegido y se borra el pedido— o rechaza (se borra).
+export const LINK_BASE = 'https://luchorcompartidos.github.io/planillas/';
+export function linkFor(id) {
+  const d = docs.get(id);
+  if (!d || !d.owner) return '';
+  return `${LINK_BASE}#/planilla/${encodeURIComponent(id)}?o=${encodeURIComponent(d.owner)}`;
+}
+export const isReady = () => !!(uid && state.synced);
+// ¿Qué pasa con este link? 'member' (ya la tengo o está llegando), 'noaccess' (existe y no tengo acceso), 'gone'.
+export async function checkLink(id) {
+  if (!uid) return 'nosession';
+  if (docs.has(id)) return 'member';
+  if (offline()) return 'offline';
+  try {
+    const s = await getDoc(doc(db, 'sheets', id));
+    return s.exists() ? 'member' : 'gone';
+  } catch (e) {
+    if (e?.code === 'permission-denied') return 'noaccess';
+    if (e?.code === 'unavailable') return 'offline';
+    throw e;
+  }
+}
+export async function requestAccess(id, owner) {
+  need();
+  if (!me.verified) throw Object.assign(new Error('Correo sin verificar'), { code: 'unverified' });
+  await setDoc(doc(db, 'sheetRequests', `${id}_${uid}`), { sheetId: id, owner, uid, name: me.name, email: me.email, created: Date.now() });
+}
+let requests = [];
+let unsubReq = null;
+function listenRequests() {
+  if (unsubReq || !uid) return;
+  const u = uid;
+  unsubReq = onSnapshot(query(collection(db, 'sheetRequests'), where('owner', '==', u)), (s) => {
+    if (uid !== u) return;
+    requests = s.docs.map((x) => ({ id: x.id, ...x.data() })).sort((a, b) => (a.created || 0) - (b.created || 0));
+    if (!pruneRequests()) H.requests(requests);
+  }, (e) => {
+    unsubReq = null;
+    console.warn('Nube: pedidos de acceso', e);
+    setTimeout(() => { if (uid === u && !unsubReq) listenRequests(); }, 60000);
+  });
+}
+// Ya tiene acceso (por ejemplo, aceptó una invitación): el pedido sobra y se borra. Devuelve true si avisó a la app.
+function pruneRequests() {
+  if (!requests.length || !db) return false;
+  const done = requests.filter((r) => docs.get(r.sheetId)?.memberIds.includes(r.uid));
+  if (!done.length) return false;
+  done.forEach((r) => { deleteDoc(doc(db, 'sheetRequests', r.id)).catch(() => {}); });
+  requests = requests.filter((r) => !done.includes(r));
+  if (H) H.requests(requests);
+  return true;
+}
+function stopRequests() { if (unsubReq) { try { unsubReq(); } catch { /* nada */ } } unsubReq = null; requests = []; }
+export const requestsList = () => requests.slice();
+export async function approveRequest(req, r) {
+  need();
+  const d = docs.get(req.sheetId);
+  if (!d || d.owner !== uid) {
+    await deleteDoc(doc(db, 'sheetRequests', req.id)).catch(() => {});
+    throw Object.assign(new Error('La planilla ya no existe'), { code: 'gone' });
+  }
+  const patch = { memberIds: arrayUnion(req.uid), [`roles.${req.uid}`]: r === 'edit' ? 'edit' : 'view', [`members.${req.uid}`]: { name: req.name || '', email: req.email || '' } };
+  const mine = d.members[uid];
+  if (!mine || mine.name !== me.name || mine.email !== me.email) patch[`members.${uid}`] = { name: me.name, email: me.email };
+  await updateDoc(doc(db, 'sheets', req.sheetId), patch);
+  await deleteDoc(doc(db, 'sheetRequests', req.id));
+  requests = requests.filter((x) => x.id !== req.id);
+}
+export async function declineRequest(req) {
+  need();
+  await deleteDoc(doc(db, 'sheetRequests', req.id));
+  requests = requests.filter((x) => x.id !== req.id);
+}
 
 // ---------- «Cerrar sesión en todos los dispositivos» del administrador de ANote... (control/{uid}.revokedAt) ----------
 // Solo se lee (las reglas de ANote... dejan que cada uno lea el suyo). Si el pedido es posterior al inicio de esta

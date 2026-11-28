@@ -58,6 +58,7 @@ function canRead(path, d, A) {
   if (s[0] === 'sheets' && s.length === 2) return (d.memberIds || []).includes(A.uid);
   if (s[0] === 'sheets' && s[2] === 'parts') { const p = fs[`sheets/${s[1]}`]; return !!p && (p.memberIds || []).includes(A.uid); }
   if (s[0] === 'sheetInvites') return (A.verified && d.email === A.email) || d.from === A.uid;
+  if (s[0] === 'sheetRequests') return d.uid === A.uid || d.owner === A.uid;
   return false;
 }
 function canWrite(path, before, after, A, afterState) {
@@ -88,6 +89,13 @@ function canWrite(path, before, after, A, afterState) {
     const sh = fs[`sheets/${after.sheetId}`];
     return after.from === A.uid && !!sh && sh.owner === A.uid && s[1] === `${after.sheetId}_${after.email}`
       && after.email === after.email.toLowerCase() && ['edit', 'view'].includes(after.role);
+  }
+  if (s[0] === 'sheetRequests') { // v0.0.12
+    if (!after) return before.uid === A.uid || before.owner === A.uid;
+    const sh = fs[`sheets/${after.sheetId}`];
+    return A.verified && after.uid === A.uid && s[1] === `${after.sheetId}_${A.uid}` && after.email === A.email
+      && Object.keys(after).every((k) => ['sheetId', 'owner', 'uid', 'name', 'email', 'created'].includes(k))
+      && !!sh && sh.owner === after.owner;
   }
   return false;
 }

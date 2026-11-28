@@ -402,6 +402,15 @@ body.resizing.rz-fila, body.resizing.rz-fila * { cursor: row-resize !important; 
 
 /* Compartir (Etapa 2b-2a) */
 .inv-banner { background: #E3F2E9; color: #0F3D27; }
+.req-banner { background: #FFF4CE; color: #4D3D00; }
+.sh-head { margin: 10px 0 0; font-size: 12px; font-weight: 600; color: #5F6368; text-transform: uppercase; letter-spacing: .03em; }
+.sh-row.req { flex-wrap: wrap; }
+.sh-row.req .avatar { background: #FFF4CE; color: #6B5600; }
+.req-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; flex: 1 1 100%; justify-content: flex-end; }
+.req-acts select { margin-right: auto; min-width: 0; flex: 0 1 auto; max-width: 118px; }
+.req-acts .text-btn { padding: 8px 8px; }
+.req-acts .cta-btn { padding: 8px 12px; }
+.sh-link { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
 .share-banner { display: block; width: 100%; border: 0; text-align: left; padding: 5px 12px; font-size: 13px; flex: none; background: #EEF3FB; color: #1F3B66; }
 .share-banner.ro { background: #FCEFE3; color: #6B3A10; }
 .share-banner b { font-weight: 600; }
