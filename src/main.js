@@ -1,4 +1,8 @@
-// Planillas — Etapa 3a (v0.0.15): alineación de celdas (horizontal, vertical y ajustar texto), inmovilizar filas y
+// Planillas — Etapa 3b (v0.0.16): Reporte con ancho de columnas (vista.anchos: arrastrar el borde del título o desde
+// Configurar vista, con «Ajustar al contenido»), «Ajustar texto» por columna (vista.ajustar), ventanita con el valor
+// completo al tocar un texto cortado, encabezado de 1 a 5 filas en niveles (vista.niveles: celdas iguales vecinas
+// unidas; registros desde la fila siguiente, también en la Ficha) y tipo de dato de cada campo en la Ficha.
+// Etapa 3a (v0.0.15): alineación de celdas (horizontal, vertical y ajustar texto), inmovilizar filas y
 // columnas en la Grilla (sheet.frz, sincronizado y con el .xlsx) y zoom de la Grilla y del Reporte (pellizcar, − / +;
 // de cada dispositivo, por planilla). Etapa 2b-2a (v0.0.11): compartir planillas de la cuenta con otras personas (invitar por correo, con
 // «Puede editar» o «Solo puede ver»), «Compartidas conmigo», modo solo lectura y salir de una compartida; datos en nube.js.
@@ -15,7 +19,7 @@
 // Sobre lo de la 1c (importar y exportar .xlsx y .csv) y la 1b (grilla completa, Ficha, archivos).
 // Grilla: tocar para seleccionar y otra vez para escribir (desde la 1e, en la celda misma); insertar y borrar
 // filas/columnas en el medio (menú de celda: mantener apretado, clic derecho o "Más…").
-// Ficha: un registro por pantalla (fila 1 = nombres de campo). Archivos guardados en IndexedDB.
+// Ficha: un registro por pantalla (fila 1 = nombres de campo; desde la 3b, las filas del encabezado del Reporte). Archivos guardados en IndexedDB.
 // Formato (de lo importado): negrita, colores, alineación, bordes, anchos y altos; desde la 1e se editan anchos y altos.
 // Reporte: solo hasta la última fila y columna con datos, franjas, encabezado (fila 1) destacado, primera
 // columna fija, barra de total y tema oscuro (por defecto) / claro / sistema. Tocar una fila abre la Ficha.
@@ -27,7 +31,7 @@ import {
 } from './native.js';
 import { colName, parseRef, ref, isNum } from './refs.js';
 import { initCuenta, cuentaUser, nubeInfo, nubeAdopt, nubeIsAccount, nubeMod, openAccount } from './cuenta-ui.js';
-import { importAny, ImportError, toXlsx, toCsv, safeName, toNumber } from './transfer.js';
+import { importAny, ImportError, toXlsx, toCsv, safeName, toNumber, toDate } from './transfer.js';
 import {
   listFiles, getFile, putFile, deleteFile, newId, savePending, clearPending, recoverPending, storageKind,
 } from './store.js';
@@ -1116,7 +1120,7 @@ function setZoom(z, cx, cy, { keep = true } = {}) {
   if (k === 'g') { zg = z; wrap.style.setProperty('--zg', z); } else { zr = z; reporte.style.setProperty('--zr', z); }
   const f = z / z0;
   box.scrollLeft = Math.max(0, ax * f - cx); box.scrollTop = Math.max(0, ay * f - cy);
-  if (k === 'g') { applyFreeze(); if (editing && !cellEd.hidden) placeEditor(); }
+  if (k === 'g') { applyFreeze(); if (editing && !cellEd.hidden) placeEditor(); } else fixHeadTops();
   paintZoom();
   if (keep) saveZoom();
 }
@@ -1184,6 +1188,51 @@ function pinchable(box) {
 pinchable(wrap);
 pinchable(repScroll);
 
+// ---------- Encabezado en niveles y tipo de dato (Etapa 3b, v0.0.16) ----------
+// vista.niveles (1 a 5): cuántas filas de arriba forman el encabezado; los registros empiezan después.
+// Una celda vacía de un nivel de arriba toma el valor de su izquierda (así quedan las combinadas al importar),
+// solo si las dos columnas tienen algo más abajo y los niveles de más arriba coinciden.
+function nivelesOf() {
+  const n = sheet && sheet.vista && sheet.vista.niveles;
+  return n >= 2 && n <= 5 ? Math.floor(n) : 1;
+}
+function headMatrix(maxC, N = nivelesOf()) {
+  const raw = [];
+  for (let l = 0; l < N; l++) { const row = []; for (let c = 0; c <= maxC; c++) row.push(getCell(l, c).trim()); raw.push(row); }
+  const below = (l, c) => { for (let k = l + 1; k < N; k++) if (raw[k][c]) return true; return false; };
+  const e = [];
+  for (let l = 0; l < N; l++) {
+    const row = [];
+    for (let c = 0; c <= maxC; c++) {
+      let v = raw[l][c];
+      if (!v && l < N - 1 && c > 0 && row[c - 1] && below(l, c) && below(l, c - 1) && e.every((up) => up[c] === up[c - 1])) v = row[c - 1];
+      row.push(v);
+    }
+    e.push(row);
+  }
+  return e;
+}
+// Nombre del campo: los niveles unidos («Ventas › Enero»); '' si no tiene
+function headName(c, E) {
+  const m = E || headMatrix(c);
+  const parts = [];
+  for (const row of m) { const v = row[c]; if (v && parts[parts.length - 1] !== v) parts.push(v); }
+  return parts.join(' › ');
+}
+const niv = (N = nivelesOf()) => (N === 1 ? 'la fila 1' : `las filas 1 a ${N}`);
+// Tipo de dato detectado de una columna (registros, sin el encabezado): Texto, Número, Fecha, Vacío o Mixto.
+// Número y fecha como al exportar (toNumber / toDate de transfer.js: «00123» es texto, «50%» es número).
+function colKind(c, mr = lastUsed().mr) {
+  let num = 0; let fec = 0; let txt = 0;
+  for (let r = nivelesOf(); r <= mr; r++) {
+    const v = getCell(r, c).trim();
+    if (!v) continue;
+    if (toDate(v)) fec++; else if (toNumber(v)) num++; else txt++;
+    if ((num > 0) + (fec > 0) + (txt > 0) > 1) return 'Mixto';
+  }
+  return num ? 'Número' : fec ? 'Fecha' : txt ? 'Texto' : 'Vacío';
+}
+
 // ---------- Vista Ficha ----------
 function fieldCount() {
   const { mc } = lastUsed();
@@ -1191,20 +1240,24 @@ function fieldCount() {
 }
 function renderFicha(focusCol, scrollOnly = false) {
   const { mr } = lastUsed();
+  const H = nivelesOf();
+  if (rec < H) rec = H; // los registros empiezan después del encabezado
   const n = fieldCount();
-  const noNames = n > 0 && !Array.from({ length: n }, (_, c) => getCell(0, c)).some(Boolean);
+  const E = n > 0 ? headMatrix(n - 1, H) : [];
+  const noNames = n > 0 && !Array.from({ length: n }, (_, c) => headName(c, E)).some(Boolean);
   const ro = isRO();
   let h = '';
   for (let c = 0; c < n; c++) {
-    const name = getCell(0, c);
+    const name = headName(c, E);
     const v = getCell(rec, c);
-    h += `<label class="field"><span class="field-name${name ? '' : ' sin-nombre'}">${esc(name || `Columna ${colName(c)}`)}<small>${colName(c)}${rec + 1}</small></span>`
+    h += `<label class="field"><span class="field-name${name ? '' : ' sin-nombre'}"><span class="fn">${esc(name || `Columna ${colName(c)}`)}</span>`
+      + `<em class="ft" data-ft="${c}">${colKind(c, mr)}</em><small>${colName(c)}${rec + 1}</small></span>`
       + `<input type="text" data-c="${c}" value="${esc(v)}" autocomplete="off" enterkeyhint="${c < n - 1 ? 'next' : 'done'}"${isNum(v) ? ' class="num"' : ''}${ro ? ' readonly' : ''}></label>`;
   }
   fields.innerHTML = h;
   let head = '';
-  if (n === 0) head = ro ? '<p class="ficha-hint">La planilla está vacía.</p>' : '<p class="ficha-hint">La planilla está vacía. Agregá el primer campo con <b>+ Campo</b> (su nombre va a la fila 1).</p>';
-  else if (noNames) head = '<p class="ficha-hint">Los nombres de los campos son los de la <b>fila 1</b> de la tabla. Ponelos ahí (o con <b>+ Campo</b>).</p>';
+  if (n === 0) head = ro ? '<p class="ficha-hint">La planilla está vacía.</p>' : `<p class="ficha-hint">La planilla está vacía. Agregá el primer campo con <b>+ Campo</b> (su nombre va a la fila ${H}).</p>`;
+  else if (noNames) head = `<p class="ficha-hint">Los nombres de los campos son los de <b>${niv(H)}</b> de la tabla. Ponelos ahí (o con <b>+ Campo</b>).</p>`;
   $('ficha-head').innerHTML = head;
   updateFichaNav(mr);
   if (focusCol != null) {
@@ -1215,12 +1268,15 @@ function renderFicha(focusCol, scrollOnly = false) {
     }
   }
 }
+// Registro k = fila rec − (filas del encabezado) + 1
 function updateFichaNav(mr = lastUsed().mr) {
-  const total = Math.max(0, mr); // registros = filas 2..última con datos
-  $('f-pos').textContent = rec <= total ? `Registro ${rec} de ${total}` : `Nuevo (fila ${rec + 1})`;
-  $('f-prev').disabled = rec <= 1;
-  $('f-next').disabled = rec >= total;
-  $('f-del').disabled = rec > total;
+  const H = nivelesOf();
+  const total = Math.max(0, mr - H + 1); // registros = filas después del encabezado, hasta la última con datos
+  const k = rec - H + 1;
+  $('f-pos').textContent = k <= total ? `Registro ${k} de ${total}` : `Nuevo (fila ${rec + 1})`;
+  $('f-prev').disabled = rec <= H;
+  $('f-next').disabled = k >= total;
+  $('f-del').disabled = k > total;
 }
 fields.addEventListener('input', (e) => {
   const inp = e.target.closest('input[data-c]');
@@ -1229,6 +1285,8 @@ fields.addEventListener('input', (e) => {
   if (rec >= sheet.rows) sheet.rows = rec + 1;
   setCell(rec, c, inp.value);
   inp.classList.toggle('num', isNum(inp.value));
+  const ft = fields.querySelector(`[data-ft="${c}"]`);
+  if (ft) ft.textContent = colKind(c);
   updateFichaNav();
 });
 fields.addEventListener('keydown', (e) => {
@@ -1247,7 +1305,7 @@ const focusedField = () => {
 };
 function goRecord(r) {
   const fc = focusedField();
-  rec = Math.max(1, r);
+  rec = Math.max(nivelesOf(), r);
   if (rec >= sheet.rows && !isRO()) { sheet.rows = rec + 1; save(); }
   renderFicha(fc);
   if (fc == null) ficha.scrollTop = 0;
@@ -1258,24 +1316,26 @@ tool('f-new', () => {
   if (isRO()) { roNotice(); return; }
   const { mr } = lastUsed();
   if (fieldCount() === 0) { snack('Primero agregá un campo (+ Campo)'); return; }
-  rec = Math.max(1, mr + 1);
+  rec = Math.max(nivelesOf(), mr + 1);
   if (rec >= sheet.rows) { sheet.rows = rec + 1; save(); }
   renderFicha(0);
 });
 tool('f-del', async () => {
   if (isRO()) { roNotice(); return; }
   const r = rec;
-  const ok = await ask({ title: `¿Borrar el registro ${r}?`, text: `Se borra la fila ${r + 1} de la tabla y las de abajo suben.`, ok: 'Borrar', danger: true });
+  const ok = await ask({ title: `¿Borrar el registro ${r - nivelesOf() + 1}?`, text: `Se borra la fila ${r + 1} de la tabla y las de abajo suben.`, ok: 'Borrar', danger: true });
   if (!ok) return;
-  withUndo(`Registro ${r} borrado`, () => { shift('r', r, -1); });
+  withUndo(`Registro ${r - nivelesOf() + 1} borrado`, () => { shift('r', r, -1); });
 });
 tool('btn-add-field', async () => {
   if (isRO()) { roNotice(); return; }
-  const name = await ask({ title: 'Campo nuevo', text: 'Nombre del campo (va a la fila 1, en la primera columna libre):', input: '', ok: 'Agregar' });
+  const H = nivelesOf();
+  const name = await ask({ title: 'Campo nuevo', text: `Nombre del campo (va a la fila ${H}, en la primera columna libre):`, input: '', ok: 'Agregar' });
   if (name == null) return;
   const c = fieldCount();
   if (c >= sheet.cols) sheet.cols = c + 1;
-  setCell(0, c, name.trim() || `Campo ${c + 1}`);
+  if (H > sheet.rows) sheet.rows = H;
+  setCell(H - 1, c, name.trim() || `Campo ${c + 1}`);
   renderFicha(c);
 });
 
@@ -1290,7 +1350,7 @@ function setView(v) {
     if (document.activeElement) document.activeElement.blur?.();
     sel = { r: rec, c: fc != null ? fc : sel.c };
   }
-  if (v === 'ficha') { rec = Math.max(1, sel.r); if (isRO()) rec = Math.max(1, Math.min(rec, lastUsed().mr)); lastFieldCol = null; }
+  if (v === 'ficha') { const H = nivelesOf(); rec = Math.max(H, sel.r); if (isRO()) rec = Math.max(H, Math.min(rec, lastUsed().mr)); lastFieldCol = null; }
   view = v;
   if (sheet && sheet.view !== v) { sheet.view = v; saveQuiet(); }
   applyView();
@@ -1320,15 +1380,16 @@ function applyView() {
 document.querySelectorAll('#viewbar .vb').forEach((b) => tool(b, () => setView(b.dataset.v)));
 
 // ---------- Vista Reporte ----------
-// Filas y columnas con datos (sin las vacías del medio). Fila 0 = encabezado (nombres, como en la Ficha).
+// Filas y columnas con datos (sin las vacías del medio). Las filas del encabezado (vista.niveles, 1 a 5) no son registros.
 function reportData() {
+  const H = nivelesOf();
   const usedR = new Set(); const usedC = new Set();
   for (const k of Object.keys(sheet.cells)) {
     const p = parseRef(k);
     if (p && sheet.cells[k] !== '') { usedR.add(p.r); usedC.add(p.c); }
   }
   const cols = [...usedC].sort((a, b) => a - b);
-  const rows = [...usedR].filter((r) => r > 0).sort((a, b) => a - b);
+  const rows = [...usedR].filter((r) => r >= H).sort((a, b) => a - b);
   return { cols, rows };
 }
 // Columna numérica: todos sus valores (sin el encabezado) son números (no porcentajes); al menos uno.
@@ -1375,7 +1436,7 @@ function calcTotal(c, rows, kind) {
 // Ajustes en el archivo: sheet.vista (todo opcional; lo que falta = automático). Ver DESARROLLO.md, sección 4.
 //   { densidad, franjas, encabezado, acento, columnas: [{ c, visible }], fijarPrimera, etiquetas: [c], colores: { valor: 0..11 },
 //     buscador, filtroCol (c | -1 = ninguno), orden: { c, dir }, agruparCol, subtotales, plegables, totalCol (c | -1), calculo,
-//     barraTotal, resumen }
+//     barraTotal, resumen, niveles (1 a 5; 3b), anchos: { c: px sin el zoom } (3b), ajustar: [c] (3b) }
 // En memoria (por planilla abierta): búsqueda, filtro rápido elegido y grupos plegados.
 const TAGS = 12; // colores de etiqueta (paleta fija por tema en styles.css: .tag.t0 … .tag.t11)
 const COLORES = ['Verde', 'Azul', 'Amarillo', 'Rosa', 'Violeta', 'Turquesa', 'Naranja', 'Rojo', 'Lima', 'Índigo', 'Marrón', 'Gris'];
@@ -1385,6 +1446,7 @@ const VISTA_DEF = {
   subtotales: true, plegables: true, calculo: 'suma', barraTotal: true, resumen: false,
 };
 const MAX_CHIPS = 60;
+const ANCHOS = [80, 120, 160, 240, 320, 480]; // anchos de la lista de Configurar vista (px sin el zoom)
 const cmpText = new Intl.Collator('es', { numeric: true, sensitivity: 'base' }).compare;
 const fold = (s) => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const vopt = (k) => { const v = sheet.vista && sheet.vista[k]; return v === undefined ? VISTA_DEF[k] : v; };
@@ -1402,6 +1464,12 @@ function shiftVista(move) {
   if (!v) return;
   if (v.columnas) v.columnas = v.columnas.map((x) => ({ c: move(x.c), visible: x.visible })).filter((x) => x.c != null);
   if (v.etiquetas) v.etiquetas = v.etiquetas.map(move).filter((x) => x != null);
+  if (v.ajustar) { v.ajustar = v.ajustar.map(move).filter((x) => x != null); if (!v.ajustar.length) delete v.ajustar; }
+  if (v.anchos) {
+    const a = {};
+    for (const [c, w] of Object.entries(v.anchos)) { const x = move(+c); if (x != null) a[x] = w; }
+    if (Object.keys(a).length) v.anchos = a; else delete v.anchos;
+  }
   for (const k of ['filtroCol', 'agruparCol', 'totalCol']) {
     if (v[k] == null || v[k] < 0) continue;
     const x = move(v[k]);
@@ -1520,12 +1588,208 @@ function renderChips(fc, list, tags, counts) {
   box.innerHTML = h;
   box.scrollLeft = left;
 }
-const colTitle = (c) => getCell(0, c) || `Columna ${colName(c)}`;
+const colTitle = (c) => headName(c) || `Columna ${colName(c)}`;
 // Clases del contenedor del reporte según la vista (densidad, franjas, encabezado, acento)
 function applyVistaClasses() {
   reporte.classList.toggle('compacta', vopt('densidad') === 'compacta');
   reporte.classList.toggle('sin-encab', !vopt('encabezado'));
   Object.keys(ACENTOS).forEach((a) => reporte.classList.toggle(`ac-${a}`, a !== 'verde' && vopt('acento') === a));
+}
+// Encabezado del Reporte (3b): en niveles (vista.niveles), uniendo las celdas iguales vecinas de cada nivel.
+// Cada columna se parte en tramos: un valor del encabezado baja hasta el próximo nivel con valor (rowspan);
+// los vacíos de arriba de todo se suman al primer tramo. El último tramo de cada columna es su título (orden,
+// ancho); los de arriba se unen con los vecinos iguales (colspan) si los niveles de más arriba coinciden.
+function headHtml(cols, used, nums, orden, fija) {
+  const N = nivelesOf();
+  const E = headMatrix(Math.max(...used), N);
+  const segs = cols.map((c) => {
+    const at = [];
+    for (let l = 0; l < N; l++) if (E[l][c]) at.push(l);
+    if (!at.length) return [{ l: 0, span: N, v: '', leaf: true }];
+    return at.map((l, i) => {
+      const start = i === 0 ? 0 : l; const end = i + 1 < at.length ? at[i + 1] : N;
+      return { l: start, span: end - start, v: E[l][c], leaf: end === N };
+    });
+  });
+  let h = '<thead>';
+  for (let l = 0; l < N; l++) {
+    h += '<tr>';
+    for (let i = 0; i < cols.length; i++) {
+      const s = segs[i].find((x) => x.l === l);
+      if (!s) continue;
+      const c = cols[i];
+      const rs = s.span > 1 ? ` rowspan="${s.span}"` : '';
+      if (s.leaf) {
+        const o = orden && orden.c === c ? orden.dir : 0;
+        const cls = `${i === 0 && fija ? 'fija' : ''}${nums.has(c) ? ' num' : ''}${o ? ' ord' : ''}`.trim();
+        h += `<th data-c="${c}" data-l="${l}"${rs}${cls ? ` class="${cls}"` : ''} aria-sort="${o > 0 ? 'ascending' : o < 0 ? 'descending' : 'none'}">`
+          + `<div>${esc(s.v || `Columna ${colName(c)}`)}<i aria-hidden="true">${o > 0 ? '▲' : o < 0 ? '▼' : ''}</i></div>`
+          + '<span class="rr" aria-hidden="true"></span></th>';
+        continue;
+      }
+      // Unir con los vecinos iguales (no la primera columna si está fija)
+      let j = i;
+      if (!(i === 0 && fija)) {
+        while (j + 1 < cols.length) {
+          const t = segs[j + 1].find((x) => x.l === l);
+          if (!t || t.leaf || t.v !== s.v || t.span !== s.span) break;
+          let same = true;
+          for (let k = 0; k < l; k++) if (E[k][cols[j + 1]] !== E[k][c]) { same = false; break; }
+          if (!same) break;
+          j++;
+        }
+      }
+      const span = j - i + 1;
+      h += `<th class="nv${i === 0 && fija ? ' fija' : ''}" data-l="${l}"${rs}${span > 1 ? ` colspan="${span}"` : ''}><div>${esc(s.v)}</div></th>`;
+      i = j;
+    }
+    h += '</tr>';
+  }
+  return `${h}</thead>`;
+}
+// Con varias filas de encabezado, cada una queda fija debajo de la anterior (top = su lugar en la tabla).
+// Se vuelve a medir al cambiar el zoom o un ancho.
+function fixHeadTops() {
+  const th = $('rep-table').tHead;
+  if (!th || th.rows.length < 2) return;
+  const tops = [...th.rows].map((tr) => tr.offsetTop);
+  for (const x of th.querySelectorAll('th')) x.style.top = `${tops[+x.dataset.l] - tops[0]}px`;
+}
+// Anchos (vista.anchos = { c: px sin el zoom }) y «Ajustar texto» (vista.ajustar = [c]) de las columnas del Reporte,
+// en una hoja de estilos propia (como lo inmovilizado de la Grilla): el zoom los acompaña con --zr.
+let rwStyle = null;
+const REP_MIN = 40; const REP_MAX = 900;
+function applyRepWidths(over = null) {
+  if (!rwStyle) { rwStyle = document.createElement('style'); rwStyle.id = 'rw-css'; document.head.appendChild(rwStyle); }
+  let css = '';
+  const a = { ...(vget('anchos') || {}) };
+  if (over) a[over.c] = over.w;
+  for (const [c, w] of Object.entries(a)) {
+    css += `.rep [data-c="${+c}"] > div { width: calc(${+w}px * var(--zr, 1)); max-width: calc(${+w}px * var(--zr, 1)); }\n`;
+  }
+  for (const c of vget('ajustar') || []) {
+    css += `.rep td[data-c="${+c}"], .rep td[data-c="${+c}"] > div { white-space: pre-line; overflow-wrap: anywhere; text-overflow: clip; }\n`;
+  }
+  rwStyle.textContent = css;
+}
+function setRepWidth(c, px) {
+  const a = { ...(vget('anchos') || {}) };
+  if (px == null) delete a[c]; else a[c] = Math.max(REP_MIN, Math.min(REP_MAX, Math.round(px)));
+  setVista('anchos', Object.keys(a).length ? a : undefined);
+}
+// Ancho justo para el texto más largo de la columna (todos los registros y el título), sin el zoom
+let repMeasure = null;
+function fitRepWidth(c) {
+  repMeasure = repMeasure || document.createElement('canvas').getContext('2d');
+  const tdDiv = $('rep-table').querySelector(`td[data-c="${c}"] > div`);
+  const thDiv = $('rep-table').querySelector(`th[data-c="${c}"] > div`);
+  const { rows } = reportData();
+  const z = zr || 1;
+  let max = 0;
+  if (tdDiv) {
+    repMeasure.font = getComputedStyle(tdDiv).font;
+    const tag = tdDiv.querySelector('.tag');
+    const extra = tag ? parseFloat(getComputedStyle(tag).paddingLeft) * 2 + 2 : 0;
+    for (const r of rows) for (const l of getCell(r, c).split('\n')) max = Math.max(max, repMeasure.measureText(l).width + extra);
+  }
+  if (thDiv) {
+    repMeasure.font = getComputedStyle(thDiv).font;
+    const ic = thDiv.querySelector('i');
+    max = Math.max(max, repMeasure.measureText(thDiv.firstChild ? thDiv.firstChild.textContent : '').width + (ic ? ic.offsetWidth : 0) + 4);
+  }
+  return max ? Math.ceil(max / z) + 4 : null;
+}
+// Ajustar al contenido una o varias columnas; devuelve la función para deshacerlo
+function fitRepCols(list) {
+  const prev = vget('anchos') ? { ...vget('anchos') } : undefined;
+  const id = sheet.id;
+  const a = { ...(prev || {}) };
+  for (const c of list) { const px = fitRepWidth(c); if (px == null) delete a[c]; else a[c] = Math.max(REP_MIN, Math.min(REP_MAX, px)); }
+  setVista('anchos', Object.keys(a).length ? a : undefined);
+  repRedraw();
+  return () => { if (sheet.id !== id) return; setVista('anchos', prev); repRedraw(); };
+}
+function repRedraw() {
+  if (view === 'reporte') { const top = repScroll.scrollTop; const left = repScroll.scrollLeft; renderReport(); repScroll.scrollTop = top; repScroll.scrollLeft = left; }
+  if (!cfg.hidden) renderConfig();
+}
+// Arrastrar el borde derecho de un título cambia el ancho de esa columna; dos toques seguidos la ajustan al contenido
+let rr = null;
+let rrTap = null;
+let rrIgnore = 0;
+$('rep-table').addEventListener('pointerdown', (e) => {
+  const hd = e.target.closest('.rr');
+  if (!hd || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  e.preventDefault(); e.stopPropagation();
+  const th = hd.closest('th');
+  const div = th.querySelector('div');
+  rr = { c: +th.dataset.c, x0: e.clientX, w0: div.getBoundingClientRect().width, w: null, moved: false, el: hd };
+  try { hd.setPointerCapture(e.pointerId); } catch { /* nada */ }
+  hd.classList.add('drag');
+}, true);
+$('rep-table').addEventListener('pointermove', (e) => {
+  if (!rr) return;
+  const d = e.clientX - rr.x0;
+  if (!rr.moved && Math.abs(d) < 4) return;
+  rr.moved = true;
+  e.preventDefault();
+  rr.w = Math.max(REP_MIN, Math.min(REP_MAX, Math.round((rr.w0 + d) / (zr || 1))));
+  if (!rr.raf) {
+    rr.raf = requestAnimationFrame(() => {
+      if (!rr) return;
+      rr.raf = 0;
+      applyRepWidths({ c: rr.c, w: rr.w }); // solo se dibuja; se guarda al soltar
+      fixHeadTops();
+    });
+  }
+});
+function rrEnd() {
+  if (!rr) return;
+  const x = rr; rr = null;
+  if (x.raf) cancelAnimationFrame(x.raf);
+  x.el.classList.remove('drag');
+  rrIgnore = Date.now() + 350;
+  const id = sheet.id;
+  const prev = vget('anchos') ? { ...vget('anchos') } : undefined;
+  if (x.moved && x.w != null) {
+    setRepWidth(x.c, x.w);
+    repRedraw();
+    snack(`Ancho de ${colTitle(x.c)}: ${x.w} px`, 'Deshacer', () => { if (sheet.id !== id) return; setVista('anchos', prev); repRedraw(); });
+    rrTap = null;
+    return;
+  }
+  const now = Date.now();
+  if (rrTap && rrTap.c === x.c && now - rrTap.t < 450) {
+    rrTap = null;
+    const back = fitRepCols([x.c]);
+    snack(`${colTitle(x.c)}: ancho ajustado al contenido`, 'Deshacer', back);
+  } else rrTap = { c: x.c, t: now };
+}
+$('rep-table').addEventListener('pointerup', rrEnd);
+$('rep-table').addEventListener('pointercancel', rrEnd);
+// Ver el valor completo de una celda cortada («…»): ventanita con Copiar y Ver ficha
+function cutCell(td) {
+  const div = td && td.firstElementChild;
+  if (!div) return false;
+  if (div.scrollWidth > div.clientWidth + 1) return true;
+  const tag = div.querySelector('.tag');
+  if (tag && tag.scrollWidth > tag.clientWidth + 1) return true;
+  const c = +td.dataset.c;
+  return !(vget('ajustar') || []).includes(c) && getCell(+td.parentElement.dataset.r, c).includes('\n');
+}
+async function showFull(r, c) {
+  const v = getCell(r, c);
+  const { cols } = reportData();
+  const { shown } = orderedCols(cols);
+  const first = shown[0] !== c ? getCell(r, shown[0]) : '';
+  if (dialogDone) closeDialog();
+  const res = await new Promise((resolve) => {
+    openDialog(colTitle(c), `<p class="dialog-sub">${first ? `${esc(first)} · ` : ''}fila ${r + 1} (${ref(r, c)})</p><div class="full-val">${esc(v)}</div>`,
+      [{ label: 'Copiar', value: 'copiar' }, { label: 'Ver ficha', value: IR_FICHA }, { label: 'Cerrar', value: null }]);
+    dialogDone = resolve;
+  });
+  if (res === 'copiar') snack((await clipboardWrite(v)) ? 'Copiado' : 'No se pudo copiar');
+  else if (res === IR_FICHA) { sel = { r, c }; far = { r, c }; setView('ficha'); }
 }
 function renderReport() {
   const { cols: used, rows: all } = reportData();
@@ -1577,13 +1841,9 @@ function renderReport() {
     });
     return `${h}</tr>`;
   };
-  let h = '<thead><tr>';
-  cols.forEach((c, i) => {
-    const o = orden && orden.c === c ? orden.dir : 0;
-    const cls = `${i === 0 && fija ? 'fija' : ''}${nums.has(c) ? ' num' : ''}${o ? ' ord' : ''}`.trim();
-    h += `<th data-c="${c}"${cls ? ` class="${cls}"` : ''} aria-sort="${o > 0 ? 'ascending' : o < 0 ? 'descending' : 'none'}"><div>${esc(colTitle(c))}<i aria-hidden="true">${o > 0 ? '▲' : o < 0 ? '▼' : ''}</i></div></th>`;
-  });
-  h += '</tr></thead><tbody>';
+  table.classList.toggle('niveles', nivelesOf() > 1);
+  let h = headHtml(cols, used, nums, orden, fija);
+  h += '<tbody>';
   let groups = null;
   if (g != null && rows.length) {
     groups = groupRows(rows, g, nums, orden);
@@ -1600,9 +1860,11 @@ function renderReport() {
     });
   } else rows.forEach((r, k) => { h += rowHtml(r, k); });
   table.innerHTML = `${h}</tbody>`;
+  applyRepWidths();
+  fixHeadTops();
   renderReport.groups = groups;
   empty.hidden = rows.length > 0;
-  if (!all.length) empty.innerHTML = 'Solo hay títulos (fila 1). Los registros van de la fila 2 para abajo.';
+  if (!all.length) empty.innerHTML = `Solo hay títulos (${niv().replace(/^las? /, '')}). Los registros van de la fila ${nivelesOf() + 1} para abajo.`;
   else if (!rows.length) empty.innerHTML = 'Ningún registro coincide con la búsqueda o el filtro. <button type="button" class="rep-limpiar" id="rep-limpiar">Ver todos</button>';
   // Total de lo que se ve (columna y cálculo elegibles; automático = suma de la última columna numérica)
   const n = rows.length;
@@ -1659,9 +1921,14 @@ $('rep-table').addEventListener('click', (e) => {
     return;
   }
   const tr = e.target.closest('tbody tr');
-  if (tr) { sel = { r: +tr.dataset.r, c: sel.c }; setView('ficha'); return; }
+  if (tr) {
+    // Texto cortado («…»): verlo entero (3b). Si no, abrir la fila en la Ficha.
+    const td = e.target.closest('td[data-c]');
+    if (td && cutCell(td)) { showFull(+tr.dataset.r, +td.dataset.c); return; }
+    sel = { r: +tr.dataset.r, c: sel.c }; setView('ficha'); return;
+  }
   const th = e.target.closest('thead th');
-  if (!th) return;
+  if (!th || th.dataset.c == null || Date.now() < rrIgnore || e.target.closest('.rr')) return;
   const c = +th.dataset.c;
   const o = vget('orden');
   const dir = o && o.c === c ? o.dir : 0;
@@ -1756,6 +2023,11 @@ function renderConfig() {
   h += chk('encabezado', 'Encabezado destacado', vopt('encabezado'));
   h += `<div class="cfg-row"><span>Acento</span><span class="cfg-acentos">${Object.entries(ACENTOS).map(([k, l]) => `<button type="button" class="ac sw-${k}${vopt('acento') === k ? ' on' : ''}" data-acento="${k}" aria-label="${l}" aria-pressed="${vopt('acento') === k}"></button>`).join('')}</span></div>`;
   h += chk('fijarPrimera', 'Primera columna fija', vopt('fijarPrimera'));
+  h += '<h3>Encabezado</h3>';
+  const N = nivelesOf();
+  h += selRow('niveles', 'Filas del encabezado', [1, 2, 3, 4, 5].map((n) => opt(n, n === 1 ? '1 (la fila 1)' : `${n} (filas 1 a ${n})`, N)).join(''));
+  h += `<p class="cfg-nota">${N === 1 ? 'Con 2 o más, las filas de arriba se dibujan en niveles y se unen las celdas iguales vecinas (como un encabezado combinado de Excel); una celda vacía de un nivel de arriba toma el valor de su izquierda.'
+    : `Los registros empiezan en la fila ${N + 1} (también en la Ficha, las etiquetas, los filtros y el total). El nombre de cada campo une los niveles.`}</p>`;
   h += '<h3>Columnas</h3>';
   if (!ordered.length) h += '<p class="cfg-nota">Todavía no hay columnas con datos.</p>';
   ordered.forEach((c, i) => {
@@ -1763,7 +2035,18 @@ function renderConfig() {
     h += `<div class="cfg-row cfg-col"><label><input type="checkbox" data-colvis="${c}"${vis ? ' checked' : ''}> ${esc(colTitle(c))} <small>${colName(c)}</small></label>`
       + `<span><button type="button" class="cfg-mv" data-mv="${c}" data-d="-1"${i === 0 ? ' disabled' : ''} aria-label="Subir">▲</button>`
       + `<button type="button" class="cfg-mv" data-mv="${c}" data-d="1"${i === ordered.length - 1 ? ' disabled' : ''} aria-label="Bajar">▼</button></span></div>`;
+    if (!vis) return;
+    const w = (vget('anchos') || {})[c];
+    const anchoOpts = opt('', 'Ancho automático', w == null ? '' : w) + opt('fit', 'Ajustar al contenido', '')
+      + (w != null && !ANCHOS.includes(w) ? opt(w, `${w} px`, w) : '') + ANCHOS.map((x) => opt(x, `${x} px`, w == null ? '' : w)).join('');
+    h += `<div class="cfg-row cfg-col2"><select data-ancho="${c}" aria-label="Ancho de ${esc(colTitle(c))}">${anchoOpts}</select>`
+      + `<label><input type="checkbox" data-ajustar="${c}"${(vget('ajustar') || []).includes(c) ? ' checked' : ''}> Ajustar texto</label></div>`;
   });
+  if (shown.length) {
+    h += '<div class="cfg-btns"><button type="button" class="cfg-btn" data-fitall="1">Todas al contenido</button>'
+      + `<button type="button" class="cfg-btn" data-autoall="1"${vget('anchos') ? '' : ' disabled'}>Anchos automáticos</button></div>`;
+    h += '<p class="cfg-nota">También se cambia el ancho arrastrando el borde derecho de un título (dos toques seguidos: al contenido). «Ajustar texto» hace crecer la fila para ver todo; si no, tocá un texto cortado («…») para verlo entero.</p>';
+  }
   h += '<h3>Etiquetas de color</h3>';
   h += selRow('tagmode', 'Columnas como etiquetas', opt('auto', `Automática${auto != null ? ` (${colTitle(auto)})` : ' (ninguna)'}`, pickTags ? 'elegir' : 'auto') + opt('elegir', 'Elegir…', pickTags ? 'elegir' : 'auto'));
   if (pickTags) {
@@ -1815,7 +2098,18 @@ cfgBody.addEventListener('change', (e) => {
   const el = e.target;
   const k = el.dataset.k;
   const val = el.value;
-  if (el.dataset.colvis != null) {
+  if (el.dataset.ancho != null) {
+    const c = +el.dataset.ancho;
+    if (val === 'fit') { const back = fitRepCols([c]); snack(`${colTitle(c)}: ancho ajustado al contenido`, 'Deshacer', back); return; }
+    setRepWidth(c, val === '' ? null : +val);
+  } else if (el.dataset.ajustar != null) {
+    const c = +el.dataset.ajustar;
+    const cur = (vget('ajustar') || []).filter((x) => x !== c);
+    setVista('ajustar', el.checked ? [...cur, c] : (cur.length ? cur : undefined));
+  } else if (k === 'niveles') {
+    setVista('niveles', +val > 1 ? +val : undefined);
+    repState().chip = null;
+  } else if (el.dataset.colvis != null) {
     const { all: ordered, shown } = orderedCols(reportData().cols);
     const c = +el.dataset.colvis;
     if (!el.checked && shown.length <= 1) { el.checked = true; snack('Tiene que quedar al menos una columna'); return; }
@@ -1850,6 +2144,17 @@ cfgBody.addEventListener('change', (e) => {
 cfgBody.addEventListener('click', (e) => {
   const ac = e.target.closest('[data-acento]');
   if (ac) { setVista('acento', ac.dataset.acento); cfgChanged(); return; }
+  if (e.target.closest('[data-fitall]')) {
+    const back = fitRepCols(orderedCols(reportData().cols).shown);
+    snack('Anchos ajustados al contenido', 'Deshacer', back);
+    return;
+  }
+  if (e.target.closest('[data-autoall]')) {
+    const prev = vget('anchos'); const id = sheet.id;
+    setVista('anchos', undefined); repRedraw();
+    snack('Anchos automáticos', 'Deshacer', () => { if (sheet.id !== id) return; setVista('anchos', prev); repRedraw(); });
+    return;
+  }
   const mv = e.target.closest('[data-mv]');
   if (!mv) return;
   const { all: ordered, shown } = orderedCols(reportData().cols);
@@ -1903,7 +2208,7 @@ function setTitle() {
 }
 function refresh() {
   setTitle();
-  if (view === 'ficha') { rec = Math.max(1, Math.min(rec, lastUsed().mr)); renderFicha(); }
+  if (view === 'ficha') { rec = Math.max(nivelesOf(), Math.min(rec, lastUsed().mr)); renderFicha(); }
   else if (view === 'reporte') renderReport();
   else { render(); select(Math.min(sel.r, sheet.rows - 1), Math.min(sel.c, sheet.cols - 1), { scroll: false }); }
 }
@@ -2295,7 +2600,7 @@ function showVersion() {
   const r = release;
   const dev = deviceInfo();
   openDialog(`Planillas v${APP_VERSION}`, `
-    <p>${isNative ? 'App Android' : 'Versión web'} · prueba de concepto (Etapa 3a)</p>
+    <p>${isNative ? 'App Android' : 'Versión web'} · prueba de concepto (Etapa 3b)</p>
     <p>Fecha de la versión: ${r && r.tag === `v${APP_VERSION}` ? esc(formatDate(r.fileDate)) : 'sin datos'}</p>
     ${r && isNewer(r.tag) ? `<p><b>Hay una versión nueva: ${esc(r.tag)}</b></p>` : ''}
     ${dev ? `<p>Equipo: ${esc(dev)}</p>` : ''}
