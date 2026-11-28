@@ -138,6 +138,12 @@ await setName('A1'); await tapSel('#btn-more'); await menuItem('Movilizar'); awa
 check('Movilizar saca lo fijo', (await page.$eval('#fz-css', (x) => x.textContent)) === '' && /movilizadas/.test(await snackTxt()));
 await page.evaluate(() => document.getElementById('snack-btn').click()); await wait(250);
 check('Deshacer Movilizar', (await page.$eval('#fz-css', (x) => x.textContent)).includes('position:sticky'));
+// Fila 1 y columna A juntas, parado en A1 (v0.0.17)
+await setName('A1'); await tapSel('#btn-more'); await menuItem('Inmovilizar la fila 1 y la columna A'); await wait(250);
+{
+  const fz = await page.$eval('#fz-css', (x) => x.textContent);
+  check('A1: fila 1 y columna A juntas', /Inmovilizado: fila 1 y columna A$/.test(await snackTxt()) && fz.includes('left:') && fz.includes('nth-child(1)>*'), await snackTxt());
+}
 await setName('A1'); await tapSel('#btn-more'); await menuItem('Inmovilizar la primera fila'); await wait(250);
 check('primera fila sola', /Inmovilizado: fila 1$/.test(await snackTxt()) && !(await page.$eval('#fz-css', (x) => x.textContent)).includes('left:'), await snackTxt());
 

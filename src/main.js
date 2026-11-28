@@ -1,4 +1,5 @@
-// Planillas — Etapa 3b (v0.0.16): Reporte con ancho de columnas (vista.anchos: arrastrar el borde del título o desde
+// Planillas — v0.0.17: «Inmovilizar la fila 1 y la columna A» juntas desde cualquier celda (también A1).
+// Etapa 3b (v0.0.16): Reporte con ancho de columnas (vista.anchos: arrastrar el borde del título o desde
 // Configurar vista, con «Ajustar al contenido»), «Ajustar texto» por columna (vista.ajustar), ventanita con el valor
 // completo al tocar un texto cortado, encabezado de 1 a 5 filas en niveles (vista.niveles: celdas iguales vecinas
 // unidas; registros desde la fila siguiente, también en la Ficha) y tipo de dato de cada campo en la Ficha.
@@ -661,6 +662,8 @@ function openCellMenu(focus) {
     ...(focus === 'columna' && R.c2 > 0 ? [{ label: `Inmovilizar ${colsN(R.c2 + 1)}`, fn: () => setFreeze(0, R.c2 + 1) }] : []),
     ...(focus !== 'columna' ? [{ label: 'Inmovilizar la primera fila', fn: () => setFreeze(1, 0), disabled: F.r === 1 && F.c === 0 }] : []),
     ...(focus !== 'fila' ? [{ label: 'Inmovilizar la primera columna', fn: () => setFreeze(0, 1), disabled: F.r === 0 && F.c === 1 }] : []),
+    // Las dos a la vez, desde cualquier celda (también A1, donde no está «Inmovilizar hasta…») (v0.0.17)
+    { label: 'Inmovilizar la fila 1 y la columna A', fn: () => setFreeze(1, 1), disabled: F.r === 1 && F.c === 1 },
     ...(F.r || F.c ? [{ label: 'Movilizar filas y columnas', fn: () => setFreeze(0, 0) }] : []),
   ];
   const celda = [
