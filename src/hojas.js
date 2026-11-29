@@ -6,7 +6,8 @@
 //     hojas: [{ id, n: nombre, o: orden, …HF }] las demás }
 // En memoria (main.js, «sheet»): lo de arriba es la hoja que se está viendo (ha), así todo main.js sigue igual; las demás
 // esperan en sheet.hojas (la lista entera, también la '0'; la que se ve, solo con id, n y o).
-// toWork() pasa de guardado a memoria y toStored() de memoria a guardado.
+// toWork() pasa de guardado a memoria y toStored() de memoria a guardado. hojasData() (v0.0.28) da todas con su
+// contenido, de cualquiera de los dos (para el .xlsx y las fórmulas con otra hoja).
 export const HF = ['rows', 'cols', 'cells', 'styles', 'colW', 'rowH', 'frz', 'tipos', 'merges', 'vista', 'view'];
 export const H0 = '0';
 export const NAME0 = 'Hoja1';
@@ -94,3 +95,27 @@ export function nextName(list) {
   return `Hoja${i}`;
 }
 export const nextOrder = (list) => list.reduce((m, h) => Math.max(m, num(h.o)), 0) + 1;
+
+// Todas las hojas con su contenido, en orden (v0.0.28), de un archivo guardado o en memoria:
+// [{ id, n, o, data }] donde data tiene los HF de esa hoja (cells, styles, …). Sirve para el .xlsx y las fórmulas.
+export function hojasData(f) {
+  if (!f) return [];
+  const work = f.ha !== undefined && Array.isArray(f.hojas);
+  const byId = new Map((Array.isArray(f.hojas) ? f.hojas : []).filter((h) => h && h.id).map((h) => [h.id, h]));
+  return hojasOf(f).map((h) => {
+    const top = work ? h.id === f.ha : h.id === H0;
+    return { id: h.id, n: h.n, o: h.o, data: top ? f : byId.get(h.id) || {} };
+  });
+}
+// Nombre de la copia (como Excel): «Ventas (2)», «Ventas (3)»… (hasta 31 letras)
+export function dupName(list, name) {
+  const used = new Set(list.map((h) => String(h.n).toLowerCase()));
+  const base = String(name).replace(/ \(\d+\)$/, '');
+  for (let i = 2; ; i++) {
+    const suf = ` (${i})`;
+    const n = base.slice(0, NAME_MAX - suf.length) + suf;
+    if (!used.has(n.toLowerCase())) return n;
+  }
+}
+// Orden nuevo de las pestañas (v0.0.28): ids en el orden que se quiere → { id: o } (0, 1, 2…, sin empates)
+export const ordersOf = (ids) => Object.fromEntries(ids.map((id, i) => [id, i]));

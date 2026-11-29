@@ -10,7 +10,8 @@
 //   merges: ['A1:C1', …] celdas combinadas (v0.0.25; el valor queda en la de arriba a la izquierda, las tapadas
 //           guardan solo su formato, por ejemplo los bordes del contorno) }
 import { parseRef, ref, toNumber, toDate, colName, parseRange, rangeName } from './refs.js';
-import { translateFormula, isFormula, makeCalc, exportResult, valueText, autoNf, dateLook } from './formulas.js';
+import { translateFormula, isFormula, makeBook, exportResult, valueText, autoNf, dateLook } from './formulas.js';
+import { hojasData, checkName, nextName as nextHojaName, NAME0 } from './hojas.js';
 import { isDateNf, formatNumber } from './formato.js';
 
 export { toNumber, toDate };
@@ -112,6 +113,8 @@ function readStyle(cell, def, lost) {
   return Object.keys(st).length ? st : null;
 }
 
+// Hojas del libro que se importan juntas (v0.0.28): nombre en Excel en minúsculas → nombre en la app (null = ninguna)
+let readSheets = null;
 function readValue(v, cell, lost) {
   if (v == null) return '';
   if (typeof v === 'number') return isPctFormat(cell.numFmt) ? `${numStr(v * 100)}%` : numStr(v);
@@ -124,7 +127,7 @@ function readValue(v, cell, lost) {
       // una función que no está, una matriz), queda su último resultado como antes
       let en = null;
       try { en = cell.formula || v.formula || null; } catch { en = v.formula || null; }
-      const es = en && v.shareType !== 'array' ? translateFormula(String(en), 'es') : null;
+      const es = en && v.shareType !== 'array' ? translateFormula(String(en), 'es', readSheets) : null;
       if (es) { lost.fxOk = (lost.fxOk || 0) + 1; return es; }
       lost.formulas++;
       return readValue(v.result, cell, lost);
@@ -152,7 +155,8 @@ function emptyLost() {
 export function lostMessages(lost) {
   const out = [];
   const add = (n, one, many) => { if (n) out.push(n === 1 ? one : many.replace('#', n)); };
-  add(lost.sheets, '', 'El libro tiene # hojas: cada una quedó como una planilla aparte.');
+  if (lost.firstOnly) out.push(`El libro tiene ${lost.sheets} hojas: se importó solo la primera («${lost.firstOnly}»).`);
+  else add(lost.sheets, '', 'El libro tiene # hojas: cada una quedó como una planilla aparte.');
   add(lost.truncRows, 'Se importaron solo las primeras 10.000 filas.', 'Se importaron solo las primeras 10.000 filas.');
   add(lost.truncCols, 'Se importaron solo las columnas hasta la ZZ.', 'Se importaron solo las columnas hasta la ZZ.');
   add(lost.formulas, '1 fórmula usa algo que la app todavía no tiene (otra hoja o una función que no está): quedó su último resultado.', '# fórmulas usan algo que la app todavía no tiene (otra hoja o funciones que no están): quedó su último resultado.');
@@ -218,7 +222,10 @@ const isOle = (b) => b[0] === 0xd0 && b[1] === 0xcf && b[2] === 0x11 && b[3] ===
 export class ImportError extends Error {}
 
 // Devuelve { files: [ { name, rows, cols, cells, styles, colW, rowH } ], lost: [...frases] }
-export async function importXlsx(buffer, baseName) {
+// Varias hojas (v0.0.28): opts.choose(n, nombres) → 'book' (un archivo con todas las hojas: files[0] trae hn y hojas =
+// [{ n, …lo de la hoja }]), 'first' (solo la primera) o null (cancelar: files vacío, canceled). Sin choose: una
+// planilla por hoja (como antes).
+export async function importXlsx(buffer, baseName, opts = {}) {
   const bytes = new Uint8Array(buffer);
   if (isOle(bytes)) throw new ImportError('Es un archivo .xls viejo o un .xlsx con contraseña. Abrilo en Excel o Google Sheets, guardalo como .xlsx (sin contraseña) y volvé a importarlo.');
   if (!isZip(bytes)) throw new ImportError('El archivo no es un .xlsx válido.');
@@ -237,10 +244,43 @@ export async function importXlsx(buffer, baseName) {
   const parts = zipParts(bytes);
   lost.charts = +parts.charts; lost.pivots = +parts.pivots; lost.macros = +parts.macros; lost.tables = +parts.tables;
   const sheets = wb.worksheets.filter((ws) => ws.state !== 'veryHidden');
-  if (sheets.length > 1) lost.sheets = sheets.length;
-  const files = sheets.map((ws) => readSheet(ws, sheets.length > 1 ? `${baseName} - ${ws.name}` : baseName, lost));
+  if (!sheets.length) throw new ImportError('El libro no tiene hojas.');
+  let mode = 'each';
+  if (sheets.length > 1 && opts.choose) {
+    mode = await opts.choose(sheets.length, sheets.map((ws) => ws.name));
+    if (!mode) return { files: [], lost: [], canceled: true };
+  }
+  let files;
+  try {
+    if (sheets.length === 1 || mode === 'first') {
+      // Una sola hoja: en la app se llama «Hoja1» (las fórmulas que la nombran, también)
+      readSheets = new Map([[String(sheets[0].name).toLowerCase(), NAME0]]);
+      if (sheets.length > 1) { lost.sheets = sheets.length; lost.firstOnly = sheets[0].name; }
+      files = [readSheet(sheets[0], baseName, lost)];
+    } else if (mode === 'book') {
+      // Un archivo con todas las hojas: cada una con su nombre (si Excel tiene uno que la app no acepta, «HojaN»)
+      const names = [];
+      readSheets = new Map();
+      for (const ws of sheets) {
+        const r = checkName(names, ws.name);
+        const n = r.name || nextHojaName(names);
+        names.push({ id: String(names.length), n });
+        readSheets.set(String(ws.name).toLowerCase(), n);
+      }
+      const all = sheets.map((ws, i) => ({ n: names[i].n, ...readSheet(ws, baseName, lost) }));
+      const first = all[0];
+      const file = { ...first };
+      delete file.n;
+      if (first.n !== NAME0) file.hn = first.n;
+      file.hojas = all.slice(1).map((h) => { const x = { ...h }; delete x.name; return x; });
+      files = [file];
+    } else {
+      readSheets = null;
+      lost.sheets = sheets.length;
+      files = sheets.map((ws) => readSheet(ws, `${baseName} - ${ws.name}`, lost));
+    }
+  } finally { readSheets = null; }
   if (parts.comments && !lost.notes) lost.notesAny = 1; // se sacaron al reintentar
-  if (!files.length) throw new ImportError('El libro no tiene hojas.');
   return { files, lost: lostMessages(lost) };
 }
 
@@ -413,27 +453,40 @@ export function excelValue(text, nf) {
   return { value: String(text) };
 }
 
+// Varias hojas (v0.0.28): una hoja de Excel por hoja, en el orden de las pestañas, con las fórmulas que usan otra hoja
+// (=Hoja2!A1). file puede estar guardado o en memoria (hojas.js). Una sola hoja con el nombre de siempre («Hoja1»): la
+// hoja de Excel se llama como la planilla (como antes de la v0.0.28).
 export async function toXlsx(file) {
   const ExcelJS = await loadExcel();
   const wb = new ExcelJS.Workbook();
   wb.creator = 'Planillas';
   wb.created = new Date(file.created || Date.now());
   wb.modified = new Date(file.updated || Date.now());
-  const ws = wb.addWorksheet(sheetName(file.name));
+  const list = hojasData(file);
+  const xname = (h) => (list.length === 1 && h.n === NAME0 ? sheetName(file.name) : h.n);
+  const names = new Map(list.map((h) => [String(h.n).toLowerCase(), xname(h)]));
+  const book = makeBook(list.map((h) => ({ id: h.id, n: h.n, cells: h.data.cells || {} })));
+  for (const h of list) writeSheet(wb.addWorksheet(xname(h)), h.data, book.calc(h.id), names);
+  const act = list.findIndex((h) => h.id === (file.ha !== undefined ? file.ha : list[0].id));
+  if (act > 0) wb.views = [{ activeTab: act, firstSheet: 0, visibility: 'visible' }];
+  const buf = await wb.xlsx.writeBuffer();
+  return new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
+function writeSheet(ws, file, calc, names) {
   for (const [c, w] of Object.entries(file.colW || {})) ws.getColumn(+c + 1).width = w;
   for (const [r, h] of Object.entries(file.rowH || {})) ws.getRow(+r + 1).height = h;
   const styles = file.styles || {};
   const keys = new Set([...Object.keys(file.cells || {}), ...Object.keys(styles)]);
-  const calc = makeCalc(file.cells || {}); const look = dateLook(file.cells || {}, styles);
+  const look = dateLook(file.cells || {}, styles);
   for (const k of keys) {
     const p = parseRef(k);
     if (!p) continue;
     const cell = ws.getCell(p.r + 1, p.c + 1);
     const st = styles[k] || {};
-    const raw = file.cells[k];
+    const raw = (file.cells || {})[k];
     // Fórmula (v0.0.18): en inglés y con «,», con el último resultado (Excel y Sheets la recalculan).
     // Mal escrita o con algo que Excel no entendería: va el texto tal cual.
-    const en = isFormula(raw) ? translateFormula(raw, 'en') : null;
+    const en = isFormula(raw) ? translateFormula(raw, 'en', names) : null;
     if (en) {
       const result = exportResult(calc.get(k));
       cell.value = result === undefined ? { formula: en } : { formula: en, result };
@@ -475,8 +528,6 @@ export async function toXlsx(file) {
     const xs = Math.max(0, fz.c | 0); const ys = Math.max(0, fz.r | 0);
     ws.views = [{ state: 'frozen', xSplit: xs, ySplit: ys, topLeftCell: ref(ys, xs), activeCell: 'A1' }];
   }
-  const buf = await wb.xlsx.writeBuffer();
-  return new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
 }
 
 /* ---------- CSV ---------- */
@@ -490,10 +541,15 @@ function extent(file) {
 }
 
 // sep ";" (Excel en español: decimales con coma) o "," (Google Sheets y otros: decimales con punto)
+// Varias hojas (v0.0.28): la hoja de arriba (la que se ve, o la primera de un archivo guardado), con las fórmulas que
+// usan otras hojas ya calculadas
 export function toCsv(file, sep = ';') {
   const { mr, mc } = extent(file);
   const lines = [];
-  const calc = makeCalc(file.cells || {}); const look = dateLook(file.cells || {}, file.styles);
+  const list = hojasData(file);
+  const top = list.find((h) => h.data === file) || list[0];
+  const calc = makeBook(list.map((h) => ({ id: h.id, n: h.n, cells: h.data.cells || {} }))).calc(top.id);
+  const look = dateLook(file.cells || {}, file.styles);
   for (let r = 0; r <= mr; r++) {
     const row = [];
     for (let c = 0; c <= mc; c++) {
@@ -576,12 +632,12 @@ export function importCsv(buffer, baseName, isTsv = false) {
 }
 
 // Importa un archivo elegido por el usuario (.xlsx, .xlsm, .csv, .tsv, .txt)
-export async function importAny(name, buffer) {
+export async function importAny(name, buffer, opts = {}) {
   const base = String(name || 'Importada').replace(/\.[^.]+$/, '') || 'Importada';
   const ext = (/\.([^.]+)$/.exec(name || '') || [])[1]?.toLowerCase() || '';
   const bytes = new Uint8Array(buffer.slice(0, 8));
   if (ext === 'ods' || ext === 'numbers') throw new ImportError(`Los .${ext} todavía no se importan: guardalo como .xlsx o .csv y volvé a importarlo.`);
-  if (isZip(bytes) || isOle(bytes) || ext === 'xlsx' || ext === 'xlsm' || ext === 'xls') return importXlsx(buffer, base);
+  if (isZip(bytes) || isOle(bytes) || ext === 'xlsx' || ext === 'xlsm' || ext === 'xls') return importXlsx(buffer, base, opts);
   return importCsv(buffer, base, ext === 'tsv');
 }
 

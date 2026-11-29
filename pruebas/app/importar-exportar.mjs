@@ -30,6 +30,11 @@ await page.tap('#btn-file-menu');
 const [chooser] = await Promise.all([page.waitForFileChooser(), menuItem('Importar')]);
 await chooser.accept([`${IN}/ida.xlsx`, `${IN}/lo/dificil.xlsx`, `${IN}/ida-pc.csv`]);
 await page.waitForSelector('#dialog:not([hidden])', { timeout: 20000 });
+// v0.0.28: dificil.xlsx tiene 3 hojas y «Varias hojas» está apagada → la pregunta; solo la primera («Ventas»)
+if ((await page.$eval('#dialog-title', (x) => x.textContent)) === 'El libro tiene varias hojas') {
+  await page.evaluate(() => [...document.querySelectorAll('#dialog-actions button')].find((x) => x.textContent === 'Importar solo la primera').click());
+  await page.waitForFunction(() => !document.querySelector('#dialog').hidden && document.querySelector('#dialog-title').textContent !== 'El libro tiene varias hojas', { timeout: 20000 });
+}
 console.log('AVISO:', await page.$eval('#dialog', (d) => d.innerText.replace(/\n+/g, ' | ')));
 await shot('1-aviso');
 await page.evaluate(() => document.querySelector('#dialog-actions button').click());
@@ -57,10 +62,10 @@ for (const t of ['Exportar a Excel', 'Exportar a CSV con ;', 'Exportar a CSV con
 await page.tap('#file-title'); await page.waitForSelector('#files:not([hidden])'); await wait(300);
 await shot('3-mis-planillas');
 console.log('lista:', await page.$$eval('.file-item b', (b) => b.map((x) => x.textContent).join(' / ')));
-await page.evaluate(() => [...document.querySelectorAll('.file-item')].find((li) => li.querySelector('b').textContent.endsWith('Ventas')).querySelector('.file-more').click());
+await page.evaluate(() => [...document.querySelectorAll('.file-item')].find((li) => li.querySelector('b').textContent === 'dificil').querySelector('.file-more').click());
 await menuItem('Exportar a Excel'); await wait(1500);
-// 5. Abrir la de Ventas y la Ficha
-await page.evaluate(() => [...document.querySelectorAll('.file-item')].find((li) => li.querySelector('b').textContent.endsWith('Ventas')).querySelector('.file-open').click());
+// 5. Abrir la de Ventas (desde la v0.0.28, «dificil»: solo la primera hoja) y la Ficha
+await page.evaluate(() => [...document.querySelectorAll('.file-item')].find((li) => li.querySelector('b').textContent === 'dificil').querySelector('.file-open').click());
 await wait(300); await page.tap('.vb[data-v="tabla"]'); await wait(200); await shot('4-ventas');
 // 6. Recargar: se mantiene el formato
 await page.reload({ waitUntil: 'networkidle0' }); await page.waitForSelector('#grid td');

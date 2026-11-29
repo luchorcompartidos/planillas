@@ -48,14 +48,18 @@ import {
   initNative, isNative, setStatusBar, minimizeApp, deviceInfo, deliverFile, clipboardWrite, clipboardRead, canShareText, shareText, onAppLink,
 } from './native.js';
 import { colName, parseRef, ref, isNum, parseRange, rangeName, dateSerial } from './refs.js';
-import { makeCalc, isFormula, displayValue, valueText, shiftRefs, offsetRefs, FUNCS, FErr, autoNf, dateLook, moveRefs } from './formulas.js';
+import {
+  makeBook, isFormula, displayValue, valueText, shiftRefs, offsetRefs, FUNCS, FErr, autoNf, dateLook, moveRefs, scopeFor, renameSheetRefs, dropSheetRefs,
+} from './formulas.js';
 import { fillLine } from './relleno.js';
 import { formatRaw, formatNumber } from './formato.js';
 import { takeBase, diff as histDiff, advance as histAdvance, apply as histApply, autoLabel, makeHistory } from './historial.js';
 import { initPwa, canOfferInstall, installApp } from './pwa.js';
 import { initCuenta, cuentaUser, nubeInfo, nubeAdopt, nubeIsAccount, nubeMod, openAccount } from './cuenta-ui.js';
 import { importAny, ImportError, toXlsx, toCsv, safeName, toNumber, toDate } from './transfer.js';
-import { toWork, toStored, hojasOf, countHojas, checkName, nextName as nextHojaName, nextOrder, H0 } from './hojas.js';
+import {
+  toWork, toStored, hojasOf, countHojas, checkName, nextName as nextHojaName, nextOrder, H0, NAME0, HF, hojasData, dupName, ordersOf,
+} from './hojas.js';
 import {
   listFiles, getFile, putFile, deleteFile, newId, savePending, clearPending, recoverPending, storageKind,
 } from './store.js';
@@ -125,9 +129,24 @@ function setCell(r, c, v) {
 // ---------- Fórmulas y formatos (v0.0.18) ----------
 // sheet.cells guarda lo escrito (también «=SUMA(A1:A3)»); el resultado se calcula con makeCalc (una vez por cambio).
 let calc = null; let calcGen = 0; let calcAt = -1; let dLook = null;
+// Varias hojas (v0.0.28): las fórmulas ven las otras hojas del archivo (=Hoja2!A1) con un «libro» de calculadoras
 function calcNow() {
-  if (!calc || calc.cells !== sheet.cells || calcAt !== calcGen) { calc = makeCalc(sheet.cells); calcAt = calcGen; dLook = dateLook(sheet.cells, sheet.styles); }
+  if (!calc || calc.cells !== sheet.cells || calcAt !== calcGen) {
+    const list = sheet.hojas ? hojasData(sheet).map((h) => ({ id: h.id, n: h.n, cells: h.data.cells })) : [{ id: H0, n: NAME0, cells: sheet.cells }];
+    calc = makeBook(list).calc(sheet.ha || H0);
+    calcAt = calcGen; dLook = dateLook(sheet.cells, sheet.styles);
+  }
   return calc;
+}
+// Nombre de la hoja que se ve y fórmulas de las demás hojas (v0.0.28: insertar/borrar, mover, renombrar, borrar hoja)
+const hojaName = () => (sheet && sheet.hojas ? (hojasOf(sheet).find((h) => h.id === sheet.ha) || {}).n : null) || NAME0;
+function otherFormulas(fn) {
+  let n = 0;
+  for (const h of (sheet && sheet.hojas) || []) {
+    if (h.id === sheet.ha || !h.cells) continue;
+    for (const [k, v] of Object.entries(h.cells)) if (isFormula(v)) { const nv = fn(v); if (nv !== v) { h.cells[k] = nv; n++; } }
+  }
+  return n;
 }
 const resultAt = (r, c) => calcNow().get(ref(r, c));
 // Valor «lógico» como texto (Reporte, Ficha, buscador, totales): lo escrito o el resultado de la fórmula, sin formato
@@ -345,7 +364,9 @@ function shift(axis, at, delta) {
   };
   sheet.cells = byCell(sheet.cells);
   // Las fórmulas siguen a sus celdas (v0.0.18): A5 pasa a A6 al insertar arriba; la de una fila borrada da #¡REF!
-  for (const [k, v] of Object.entries(sheet.cells)) if (isFormula(v)) sheet.cells[k] = shiftRefs(v, axis, at, delta);
+  const hn = hojaName();
+  for (const [k, v] of Object.entries(sheet.cells)) if (isFormula(v)) sheet.cells[k] = shiftRefs(v, axis, at, delta, scopeFor(hn));
+  otherFormulas((v) => shiftRefs(v, axis, at, delta, scopeFor(hn, true))); // =Hoja1!A5 desde otra hoja (v0.0.28)
   sheet.styles = byCell(sheet.styles);
   if (axis === 'r') sheet.rowH = byIndex(sheet.rowH); else { sheet.colW = byIndex(sheet.colW); shiftVista(move); if (sheet.tipos) sheet.tipos = byIndex(sheet.tipos); }
   // Celdas combinadas (v0.0.25): insertar dentro agranda, borrar achica; la que queda de una sola celda se va
@@ -1536,8 +1557,9 @@ async function pasteSel(textFromEvent) {
       for (const [k, v] of Object.entries(sheet.cells)) {
         if (!isFormula(v)) continue;
         const p = parseRef(k);
-        if (p && !inRect(p.r, p.c, cutFrom) && !inRect(p.r, p.c, dest)) { const nv = moveRefs(v, cutFrom, mv.dr, mv.dc); if (nv !== v) sheet.cells[k] = nv; }
+        if (p && !inRect(p.r, p.c, cutFrom) && !inRect(p.r, p.c, dest)) { const nv = moveRefs(v, cutFrom, mv.dr, mv.dc, scopeFor(hojaName())); if (nv !== v) sheet.cells[k] = nv; }
       }
+      otherFormulas((v) => moveRefs(v, cutFrom, mv.dr, mv.dc, scopeFor(hojaName(), true))); // desde otras hojas (v0.0.28)
       for (let r = cutFrom.r1; r <= cutFrom.r2; r++) {
         for (let c = cutFrom.c1; c <= cutFrom.c2; c++) { delete sheet.cells[ref(r, c)]; delete sheet.styles[ref(r, c)]; }
       }
@@ -1548,7 +1570,7 @@ async function pasteSel(textFromEvent) {
         let v = (src.vals[i % h] || [])[j % w] ?? '';
         // Fórmula copiada en la app: las referencias relativas se corren como Excel (cortar = mover: quedan igual)
         if (isFormula(v) && src.from && !cutFrom) v = offsetRefs(v, R.r1 + i - (src.from.r + (i % h)), R.c1 + j - (src.from.c + (j % w)));
-        else if (isFormula(v) && mv) v = moveRefs(v, cutFrom, mv.dr, mv.dc); // lo movido: sus referencias a lo movido también
+        else if (isFormula(v) && mv) v = moveRefs(v, cutFrom, mv.dr, mv.dc, scopeFor(hojaName())); // lo movido: sus referencias a lo movido también
         if (v === '') delete sheet.cells[k]; else sheet.cells[k] = v;
         if (src.sty) { const st = (src.sty[i % h] || [])[j % w]; if (st) sheet.styles[k] = JSON.parse(JSON.stringify(st)); else delete sheet.styles[k]; }
       }
@@ -3521,6 +3543,8 @@ function enterSheet() {
 // hoja; tocar la que se ve o mantenerla apretada = Renombrar / Borrar; «+» = hoja nueva). Sin la opción se ve la primera
 // hoja y, si hay más, un aviso «Este archivo tiene N hojas». Desactivarla nunca borra hojas. La hoja que se ve es de cada
 // dispositivo (planillas-hoja = { [id]: hoja }), como la vista.
+// v0.0.28 (3c-3b-2): Duplicar y Mover en el menú de la pestaña; renombrar y borrar cambian las fórmulas que usan la
+// hoja (=Hoja2!A1, ver formulas.js: makeBook); el .xlsx lleva todas las hojas y al importar uno de varias se pregunta.
 const MULTI_KEY = 'planillas-varias-hojas';
 const HOJA_KEY = 'planillas-hoja';
 const multiOn = () => { try { return localStorage.getItem(MULTI_KEY) === '1'; } catch { return false; } };
@@ -3587,10 +3611,16 @@ async function renameHoja(id) {
     const r = checkName(hojasOf(sheet), name, id);
     if (r.error) { text = r.error; input = name; continue; }
     if (r.name === h.n) return;
+    const old = h.n;
     h.n = r.name;
+    // Las fórmulas que la nombran (=Vieja!A1) pasan al nombre nuevo, en todas las hojas (v0.0.28, como Excel)
+    let nf = 0;
+    for (const [k, v] of Object.entries(sheet.cells)) if (isFormula(v)) { const nv = renameSheetRefs(v, old, r.name); if (nv !== v) { sheet.cells[k] = nv; nf++; } }
+    nf += otherFormulas((v) => renameSheetRefs(v, old, r.name));
     save();
     paintHojas();
-    snack(`Hoja renombrada: «${r.name}»`);
+    if (nf && view === 'tabla') repaintFormulas();
+    snack(`Hoja renombrada: «${r.name}»${nf ? ` (${nf === 1 ? 'se cambió 1 fórmula que la usa' : `se cambiaron ${nf} fórmulas que la usan`})` : ''}`);
     return;
   }
 }
@@ -3626,20 +3656,65 @@ async function deleteHoja(id) {
     sheet.hojas = sheet.hojas.filter((x) => x.id !== id);
     hist.drop(`${fid}#${id}`);
   }
+  // Lo que apuntaba a la hoja borrada pasa a #¡REF! (v0.0.28, como Excel)
+  let nf = 0;
+  for (const [k, v] of Object.entries(sheet.cells)) if (isFormula(v)) { const nv = dropSheetRefs(v, h.n); if (nv !== v) { sheet.cells[k] = nv; nf++; } }
+  nf += otherFormulas((v) => dropSheetRefs(v, h.n));
   save();
   setHojaPref();
   histReset();
   loadZoom();
   paintHojas(true);
-  snack(`Hoja borrada: «${h.n}»`);
+  if (nf && view === 'tabla') repaintFormulas(); else if (nf && view !== 'tabla') refresh();
+  snack(`Hoja borrada: «${h.n}»${nf ? ` (${nf === 1 ? '1 fórmula la usaba: quedó' : `${nf} fórmulas la usaban: quedaron`} con #¡REF!)` : ''}`);
+}
+// Duplicar una hoja (v0.0.28): la copia, con todo lo suyo, queda a la derecha (como Excel: «Ventas (2)»)
+function dupHoja(id) {
+  if (isRO()) { roNotice(); return; }
+  commit();
+  histRecord();
+  const list = hojasOf(sheet);
+  const src = id === sheet.ha ? sheet : sheet.hojas.find((x) => x.id === id);
+  const h = list.find((x) => x.id === id);
+  if (!src || !h) return;
+  const copy = { id: newId(), n: dupName(list, h.n), o: 0 };
+  for (const k of HF) if (src[k] !== undefined) copy[k] = JSON.parse(JSON.stringify(src[k]));
+  if (!copy.view) copy.view = id === sheet.ha ? view : 'tabla';
+  sheet.hojas.push(copy);
+  const ids = list.map((x) => x.id);
+  ids.splice(ids.indexOf(id) + 1, 0, copy.id);
+  setOrders(ids);
+  save();
+  goHoja(copy.id);
+  snack(`Hoja duplicada: «${copy.n}»`);
+}
+// Orden de las pestañas (v0.0.28): ids en el orden nuevo → «o» de cada una (0, 1, 2…)
+function setOrders(ids) {
+  const o = ordersOf(ids);
+  for (const x of sheet.hojas) if (o[x.id] !== undefined) x.o = o[x.id];
+}
+function moveHoja(id, d) {
+  if (isRO()) { roNotice(); return; }
+  const ids = hojasOf(sheet).map((x) => x.id);
+  const i = ids.indexOf(id); const j = i + d;
+  if (i < 0 || j < 0 || j >= ids.length) return;
+  [ids[i], ids[j]] = [ids[j], ids[i]];
+  commit();
+  setOrders(ids);
+  save(); // sin Deshacer (como agregar o renombrar)
+  paintHojas(true);
 }
 function hojaMenu(id) {
   const h = hojasOf(sheet).find((x) => x.id === id);
   if (!h) return;
   if (isRO()) { snack(`Hoja «${h.n}» (solo podés verla)`); return; }
+  const list = hojasOf(sheet); const i = list.findIndex((x) => x.id === id);
   showMenu(`Hoja «${h.n}»`, [
     { label: 'Renombrar…', fn: () => renameHoja(id) },
-    { label: 'Borrar la hoja…', fn: () => deleteHoja(id), danger: true, disabled: hojasOf(sheet).length < 2 },
+    { label: 'Duplicar', fn: () => dupHoja(id) },
+    { label: '← Mover a la izquierda', fn: () => moveHoja(id, -1), disabled: i <= 0 },
+    { label: 'Mover a la derecha →', fn: () => moveHoja(id, 1), disabled: i >= list.length - 1 },
+    { label: 'Borrar la hoja…', fn: () => deleteHoja(id), danger: true, disabled: list.length < 2 },
     '-',
     { label: 'Agregar una hoja', fn: addHoja },
   ]);
@@ -3847,7 +3922,11 @@ async function exportFile(f, kind) {
     clearTimeout(busy);
     hideSnack();
     const how = await deliverFile(name, blob);
-    if (how === 'downloaded') snack(`Descargado: ${name}`);
+    // Varias hojas (v0.0.28): el .xlsx lleva todas; el CSV, la que se ve (desde Mis planillas, la primera)
+    const hs = hojasOf(file);
+    const extra = hs.length < 2 ? '' : kind === 'xlsx' ? ` (con sus ${hs.length} hojas)` : ` (solo la hoja «${(hs.find((h) => h.id === (file.ha || H0)) || hs[0]).n}»)`;
+    if (how === 'downloaded') snack(`Descargado: ${name}${extra}`);
+    else if (extra && kind !== 'xlsx') snack(`El CSV lleva solo una hoja${extra}`);
   } catch (e) {
     clearTimeout(busy);
     snack(`No se pudo exportar (${e?.message || e})`);
@@ -3875,11 +3954,20 @@ async function importFiles(list) {
   commit();
   await flushNow();
   const busy = setTimeout(() => snack('Importando…'), 300);
-  const created = []; const notes = []; const errors = []; let big = 0;
+  const created = []; const notes = []; const errors = []; let big = 0; let activated = false;
   const used = (await listFiles()).map((x) => x.name);
+  // Un .xlsx con varias hojas (v0.0.28): con «Varias hojas» activada, todas en un archivo; si no, se pregunta
+  const choose = async (n, names) => {
+    if (multiOn() || activated) return 'book';
+    clearTimeout(busy); hideSnack();
+    const r = await chooseBook(n, names);
+    if (r === 'book') { activated = true; try { localStorage.setItem(MULTI_KEY, '1'); } catch { /* nada */ } }
+    return r;
+  };
   for (const fl of list) {
     try {
-      const res = await importAny(fl.name, await fl.arrayBuffer());
+      const res = await importAny(fl.name, await fl.arrayBuffer(), { choose });
+      if (res.canceled) continue;
       for (const x of res.files) {
         const f = blankFile(uniqueName(x.name, used));
         used.push(f.name);
@@ -3890,6 +3978,17 @@ async function importFiles(list) {
         if (x.frz) f.frz = x.frz;
         if (x.tipos) f.tipos = x.tipos;
         if (x.merges) f.merges = x.merges;
+        if (x.hn) f.hn = x.hn;
+        if (x.hojas && x.hojas.length) {
+          f.hojas = x.hojas.map((h, i) => {
+            const e = { id: newId(), n: h.n, o: i + 1, cells: h.cells, styles: h.styles, colW: h.colW, rowH: h.rowH, rows: Math.max(h.rows, MIN_ROWS), cols: Math.max(h.cols, MIN_COLS), view: 'reporte' };
+            if (h.frz) e.frz = h.frz;
+            if (h.tipos) e.tipos = h.tipos;
+            if (h.merges) e.merges = h.merges;
+            big = Math.max(big, e.rows * e.cols);
+            return e;
+          });
+        }
         await addFile(f);
         created.push(f);
         big = Math.max(big, f.rows * f.cols);
@@ -3902,10 +4001,15 @@ async function importFiles(list) {
   clearTimeout(busy);
   hideSnack();
   if (created.length) { hideFiles(); await openFile(created[0]); }
-  if (!notes.length && !errors.length && created.length === 1 && big <= 60000) { snack(`Importada: ${created[0].name}`); return; }
+  const hojasTxt = (f) => (f.hojas && f.hojas.length ? ` (${f.hojas.length + 1} hojas)` : '');
+  if (!notes.length && !errors.length && created.length === 1 && big <= 60000) {
+    snack(`Importada: ${created[0].name}${hojasTxt(created[0])}${activated ? ' · Varias hojas: activado' : ''}`); return;
+  }
+  if (!created.length && !errors.length) return; // canceló la pregunta de las hojas
   let html = '';
-  if (created.length === 1) html += `<p>Se importó <b>${esc(created[0].name)}</b>.</p>`;
-  else if (created.length) html += `<p>Se importaron ${created.length} planillas:</p><ul>${created.map((f) => `<li>${esc(f.name)}</li>`).join('')}</ul>`;
+  if (activated) html += '<p>Se activó <b>Varias hojas por archivo</b> (⋮ → Configuración…): las hojas están en las pestañas de abajo.</p>';
+  if (created.length === 1) html += `<p>Se importó <b>${esc(created[0].name)}</b>${hojasTxt(created[0])}.</p>`;
+  else if (created.length) html += `<p>Se importaron ${created.length} planillas:</p><ul>${created.map((f) => `<li>${esc(f.name)}${hojasTxt(f)}</li>`).join('')}</ul>`;
   for (const n of notes) {
     html += `<p>${notes.length > 1 || list.length > 1 ? `De <b>${esc(n.name)}</b>, lo` : 'Lo'} que no se pudo traer tal cual:</p>`
       + `<ul>${n.lost.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`;
@@ -4095,6 +4199,17 @@ function ask({ title, text = '', input, ok = 'Aceptar', danger = false, cancel =
     }
   });
 }
+// Importar un .xlsx con varias hojas con «Varias hojas» apagada (v0.0.28): 'first', 'book' o null (cancelar)
+function chooseBook(n, names) {
+  if (dialogDone) closeDialog();
+  return new Promise((resolve) => {
+    const shown = names.slice(0, 6).map((x) => `«${esc(x)}»`).join(', ') + (names.length > 6 ? '…' : '');
+    openDialog('El libro tiene varias hojas', `<p>Tiene ${n} hojas: ${shown}.</p>`
+      + '<p><b>Importar solo la primera</b>: lo que use las otras hojas queda como valor.<br><b>Activar Varias hojas</b>: todas en una planilla, con pestañas abajo (se puede desactivar en ⋮ → Configuración…).</p>',
+    [{ label: 'Cancelar', value: null }, { label: 'Importar solo la primera', value: 'first' }, { label: 'Activar Varias hojas', value: 'book' }]);
+    dialogDone = resolve;
+  });
+}
 scrim.addEventListener('click', () => { closeMenu(); closeDialog(); });
 
 function snack(text, actionLabel, onAction) {
@@ -4122,7 +4237,7 @@ function showVersion() {
   const r = release;
   const dev = deviceInfo();
   openDialog(`Planillas v${APP_VERSION}`, `
-    <p>${isNative ? 'App Android' : document.documentElement.classList.contains('pwa') ? 'App instalada (web)' : 'Versión web'} · prueba de concepto (paso 4b-2)</p>
+    <p>${isNative ? 'App Android' : document.documentElement.classList.contains('pwa') ? 'App instalada (web)' : 'Versión web'} · prueba de concepto (paso 9, 3c-3b-2)</p>
     <p>Fecha de la versión: ${r && r.tag === `v${APP_VERSION}` ? esc(formatDate(r.fileDate)) : 'sin datos'}</p>
     ${r && isNewer(r.tag) ? `<p><b>Hay una versión nueva: ${esc(r.tag)}</b></p>` : ''}
     ${dev ? `<p>Equipo: ${esc(dev)}</p>` : ''}

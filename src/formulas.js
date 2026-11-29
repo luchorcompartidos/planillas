@@ -99,11 +99,15 @@ function tokenize(src, lang) {
       }
       push('str', src.slice(i, j + 1), { v }); i = j + 1; continue;
     }
-    if (ch === "'") { // 'Otra hoja'!A1: otras hojas no están en la app
-      const j = src.indexOf("'!", i + 1);
-      if (j < 0) throw new FErr(E.ERROR, 'Comilla simple sin cerrar');
-      m = /^[$A-Za-z0-9:]+/.exec(src.slice(j + 2)) || [''];
-      push('sheet', src.slice(i, j + 2 + m[0].length)); i = j + 2 + m[0].length; continue;
+    if (ch === "'") { // 'Otra hoja'!A1 (v0.0.28: otra hoja del archivo; '' = una comilla dentro del nombre)
+      let j = i + 1; let n = '';
+      for (;;) {
+        if (j >= src.length) throw new FErr(E.ERROR, 'Comilla simple sin cerrar');
+        if (src[j] === "'") { if (src[j + 1] === "'") { n += "'"; j += 2; continue; } break; }
+        n += src[j]; j++;
+      }
+      if (src[j + 1] !== '!') throw new FErr(E.ERROR, 'Después del nombre de la hoja entre comillas va «!» (ej. \'Mi hoja\'!A1)');
+      push('sheet', src.slice(i, j + 2), { n }); i = j + 2; continue;
     }
     if ((m = ERR_LIT.exec(rest))) { push('err', m[0], { v: ERR_ES[m[0].toUpperCase()] || m[0].toUpperCase().replace(/^#(?=REF|VALOR|DIV|NUM|NULO)/, '#¡').replace(/^#(?=NOMBRE)/, '#¿') }); i += m[0].length; continue; }
     if ((m = /^(\$?)(\d{1,7}):(\$?)(\d{1,7})(?![\d.,A-Za-z])/.exec(rest))) { push('rows', m[0], { a: { r: +m[2] - 1, ra: !!m[1] }, b: { r: +m[4] - 1, ra: !!m[3] } }); i += m[0].length; continue; }
@@ -120,7 +124,7 @@ function tokenize(src, lang) {
       const nx = src[j];
       const rm = REF_RE.exec(w);
       if (nx === '(' && !w.includes('$')) push('fn', w);
-      else if (src[i + w.length] === '!') { const k = /^![$A-Za-z0-9:]*/.exec(src.slice(i + w.length))[0]; push('sheet', w + k); i += w.length + k.length; continue; } else if (rm) {
+      else if (src[i + w.length] === '!') { push('sheet', `${w}!`, { n: w }); i += w.length + 1; continue; } else if (rm) {
         const p = parseRef(`${rm[2]}${rm[4]}`);
         push('ref', w, { r: p.r, c: p.c, ra: !!rm[3], ca: !!rm[1] });
       } else if (/^(VERDADERO|FALSO|TRUE|FALSE)$/i.test(w)) push('bool', w, { v: /^(VERDADERO|TRUE)$/i.test(w) });
@@ -151,7 +155,12 @@ function parseTokens(tokens) {
     if (x.type === 'str') return { t: 's', v: x.v };
     if (x.type === 'bool') return { t: 'b', v: x.v };
     if (x.type === 'err') return { t: 'e', v: x.v };
-    if (x.type === 'sheet') return { t: 'x', v: new FErr(E.REF, 'Referencias a otras hojas: todavía no están en la app') };
+    if (x.type === 'sheet') { // Hoja2!A1, Hoja2!A1:B5, Hoja2!A:A, Hoja2!1:3 (v0.0.28)
+      const y = peek();
+      if (!y || (y.type !== 'ref' && y.type !== 'rows' && y.type !== 'cols')) fail(`Después de «${x.text}» va una celda o un rango (ej. ${x.text}A1)`);
+      const node = primary();
+      return { ...node, sh: x.n };
+    }
     if (x.type === 'name') return { t: 'x', v: new FErr(E.NOMBRE, `No se reconoce «${x.text}» (¿faltan las comillas de un texto?)`) };
     if (x.type === 'rows') return { t: 'rng', r1: Math.min(x.a.r, x.b.r), r2: Math.max(x.a.r, x.b.r), c1: 0, c2: Infinity };
     if (x.type === 'cols') return { t: 'rng', r1: 0, r2: Infinity, c1: Math.min(x.a.c, x.b.c), c2: Math.max(x.a.c, x.b.c) };
@@ -655,7 +664,8 @@ const IMPL = {
 };
 
 // Calculadora de una planilla: cells = { "A1": "texto" }. Cada valor se calcula una vez (memo); se arma otra al cambiar algo.
-export function makeCalc(cells) {
+// book(nombre) (v0.0.28, varias hojas): la calculadora de la hoja con ese nombre (sin importar mayúsculas) o null; ver makeBook.
+export function makeCalc(cells, book = null) {
   const memo = new Map(); const busy = new Set();
   let ext = null; let keys = null; let warm = false;
   const extent = () => {
@@ -689,7 +699,10 @@ export function makeCalc(cells) {
       first: h === 1 && w === 1 ? cell(r1, c1) : undefined,
     };
   }
+  // Otra hoja (v0.0.28): su celda o su rango, sin «warmUp» (podría pasar por una fórmula de acá que se está calculando)
+  const far = (name, fn) => { const k = book && book(name); return k ? fn(k) : new FErr(E.REF, `No hay una hoja «${name}»`); };
   function ev(n) {
+    if (n.sh != null && (n.t === 'ref' || n.t === 'rng')) return far(n.sh, (k) => (n.t === 'ref' ? k._cell(n.r, n.c) : k._range(n)));
     switch (n.t) {
       case 'n': case 's': case 'b': return n.v;
       case 'e': return new FErr(n.v);
@@ -734,7 +747,8 @@ export function makeCalc(cells) {
           return alt === undefined ? 0 : alt;
         }
         // En las condicionales y las búsquedas, una celda sola (A1) cuenta como rango de 1 × 1 (como en Excel)
-        const args = n.f.rg ? n.args.map((x) => (x.t === 'ref' ? range({ r1: x.r, r2: x.r, c1: x.c, c2: x.c }) : ev(x))) : n.args.map(ev);
+        const one = (x) => ({ r1: x.r, r2: x.r, c1: x.c, c2: x.c });
+        const args = n.f.rg ? n.args.map((x) => (x.t !== 'ref' ? ev(x) : x.sh != null ? far(x.sh, (k) => k._range(one(x))) : range(one(x)))) : n.args.map(ev);
         return IMPL[name](args);
       }
       default: return new FErr(E.ERROR, 'La fórmula está mal escrita');
@@ -773,6 +787,7 @@ export function makeCalc(cells) {
   }
   return {
     cells,
+    _cell: cell, _range: range, // para las fórmulas de otras hojas (makeBook)
     // Valor de la celda "A1": número, texto, VERDADERO/FALSO, FErr o null (vacía)
     get(k) { if (!warm) warmUp(); const p = parseRef(k); return p ? cell(p.r, p.c) : null; },
     hasFormulas() { extent(); return keys.some((p) => isFormula(cells[ref(p.r, p.c)])); },
@@ -781,13 +796,23 @@ export function makeCalc(cells) {
   };
 }
 
+// Libro (v0.0.28): una calculadora por hoja, que se ven entre sí por el nombre. list = [{ id, n, cells }] (hojas.js:
+// hojasData). La de cada hoja se arma al pedirla. Devuelve { calc(id), byName(nombre) }.
+export function makeBook(list) {
+  const made = new Map();
+  const low = new Map(list.map((h) => [String(h.n).toLowerCase(), h]));
+  const byName = (name) => { const h = low.get(String(name).toLowerCase()); return h ? calcOf(h) : null; };
+  function calcOf(h) { let k = made.get(h.id); if (!k) { k = makeCalc(h.cells || {}, byName); made.set(h.id, k); } return k; }
+  return { calc: (id) => { const h = list.find((x) => x.id === id); return h ? calcOf(h) : null; }, byName };
+}
+
 // Formato automático de fecha (como Excel al escribir =HOY()): si la fórmula es HOY(), AHORA() o FECHA(…), sola o
 // sumándole o restándole días (=HOY()+30), o una celda con fecha más días (=D2+30, con look). Una resta de dos fechas
 // da días: sin formato. Solo si la celda no tiene un formato propio.
 const DATE_NF = { HOY: 'dd/mm/yyyy', FECHA: 'dd/mm/yyyy', AHORA: 'dd/mm/yyyy hh:mm' };
 function nfOf(n, look, d) {
   if (n.t === 'fn') return DATE_NF[n.f.es] || null;
-  if (n.t === 'ref') return look && d < 8 ? look(n.r, n.c, d + 1) : null;
+  if (n.t === 'ref') return look && d < 8 && n.sh == null ? look(n.r, n.c, d + 1) : null;
   if (n.t === 'bin' && (n.op === '+' || n.op === '-')) {
     const x = nfOf(n.a, look, d); const y = nfOf(n.b, look, d);
     if (n.op === '-') return x && !y ? x : null;
@@ -838,16 +863,33 @@ export function exportResult(v) {
 function rebuild(tokens, map) { return tokens.map((t) => map(t) ?? t.text).join(''); }
 const refText = (r, c, ra, ca) => `${ca ? '$' : ''}${colName(c)}${ra ? '$' : ''}${r + 1}`;
 
+// Nombre de hoja para una fórmula (v0.0.28): sin comillas solo si es una palabra simple que no parece una celda ni
+// VERDADERO/FALSO (en inglés, para el .xlsx, además solo letras sin acento); si no, entre comillas simples ('' adentro).
+export function quoteSheet(name, lang = 'es') {
+  const n = String(name);
+  const plain = lang === 'en' ? /^[A-Za-z_][A-Za-z0-9_.]*$/ : /^[A-Za-z_À-ſ][A-Za-z0-9_.À-ſ]*$/;
+  const odd = REF_RE.test(n) || /^(VERDADERO|FALSO|TRUE|FALSE)$/i.test(n) || /^[RC]\d*$|^R\d*C\d*$/i.test(n);
+  return plain.test(n) && !odd ? `${n}!` : `'${n.replace(/'/g, "''")}'!`;
+}
+const sameSheet = (a, b) => a != null && b != null && String(a).toLowerCase() === String(b).toLowerCase();
+
 // Castellano ↔ inglés. to = 'en': para el .xlsx (sin «=»); to = 'es': desde el .xlsx (con «=»).
-// Devuelve null si no se puede (función que no está, otra hoja, mal escrita): ahí queda el valor.
-export function translateFormula(text, to) {
+// Devuelve null si no se puede (función que no está, otra hoja que no viaja, mal escrita): ahí queda el valor.
+// sheets (v0.0.28): las hojas que van en el mismo libro (Set de nombres en minúsculas, o Map nombre en minúsculas →
+// nombre del otro lado); las referencias a otra hoja solo se traducen si su hoja está ahí.
+export function translateFormula(text, to, sheets = null) {
   const from = to === 'en' ? 'es' : 'en';
   let tokens;
   try { tokens = tokenize(to === 'en' ? text.slice(1) : text.replace(/^=/, ''), from); parseTokens(tokens); } catch { return null; }
   let ok = true;
   const out = rebuild(tokens, (t) => {
     if (t.type === 'fn') { const f = lookupFn(t.text); if (!f) { ok = false; return null; } return to === 'en' ? (f.x ? `_xlfn.${f.en}` : f.en) : f.es; }
-    if (t.type === 'sheet' || t.type === 'name') { ok = false; return null; }
+    if (t.type === 'sheet') { // sheets: Set (mismo nombre) o Map (nombre en minúsculas → nombre en el otro lado)
+      const low = String(t.n).toLowerCase();
+      if (!sheets || !sheets.has(low)) { ok = false; return null; }
+      return quoteSheet(sheets instanceof Map ? sheets.get(low) : t.n, to);
+    }
+    if (t.type === 'name') { ok = false; return null; }
     if (t.type === 'sep') return to === 'en' ? ',' : ';';
     if (t.type === 'num') return to === 'en' ? t.text.replace(',', '.') : t.text.replace('.', ',');
     if (t.type === 'bool') return to === 'en' ? (t.v ? 'TRUE' : 'FALSE') : (t.v ? 'VERDADERO' : 'FALSO');
@@ -860,34 +902,48 @@ export function translateFormula(text, to) {
 
 // Mueve las referencias de una fórmula. fn({ r, c }) → { r, c } nuevo o null (= #¡REF!). Las absolutas ($)
 // se mueven igual al insertar/borrar (como Excel); al copiar se usa offsetRefs, que respeta los $.
-function mapRefs(raw, onRef, onRange) {
+// scope(hoja) (v0.0.28): qué referencias se tocan según su hoja (null = sin «Hoja!», la de la misma hoja); las demás
+// quedan como están. Una de otra hoja que pasa a #¡REF! pierde también el «Hoja!» (como Excel: queda #¡REF!).
+const LOCAL_ONLY = (sh) => sh == null;
+function mapRefs(raw, onRef, onRange, scope = LOCAL_ONLY) {
   let tokens;
   try { tokens = tokenize(raw.slice(1), 'es'); } catch { return raw; }
   const out = [];
   const tk = tokens;
+  let sh = null; // hoja de la referencia que sigue (token «sheet» recién pasado)
+  const refOut = (txt) => { if (txt === E.REF && sh != null) out.pop(); out.push(txt); sh = null; };
   for (let i = 0; i < tk.length; i++) {
     const t = tk[i];
+    if (t.type === 'sheet') { out.push(t.text); sh = t.n; continue; }
+    const isRef = t.type === 'ref' || t.type === 'rows' || t.type === 'cols';
+    if (isRef && !scope(sh)) { // no se toca: tal cual (también el rango entero)
+      if (t.type === 'ref' && tk[i + 1] && tk[i + 1].type === 'op' && tk[i + 1].text === ':' && tk[i + 2] && tk[i + 2].type === 'ref') { out.push(t.text, ':', tk[i + 2].text); i += 2; } else out.push(t.text);
+      sh = null; continue;
+    }
     // Rango A1:B5 (ref : ref)
     if (t.type === 'ref' && tk[i + 1] && tk[i + 1].type === 'op' && tk[i + 1].text === ':' && tk[i + 2] && tk[i + 2].type === 'ref') {
       const a = t; const b = tk[i + 2];
       const res = onRange({ r1: a.r, c1: a.c, r2: b.r, c2: b.c }, a, b);
-      out.push(res == null ? E.REF : `${refText(res.r1, res.c1, a.ra, a.ca)}:${refText(res.r2, res.c2, b.ra, b.ca)}`);
+      refOut(res == null ? E.REF : `${refText(res.r1, res.c1, a.ra, a.ca)}:${refText(res.r2, res.c2, b.ra, b.ca)}`);
       i += 2; continue;
     }
-    if (t.type === 'ref') { const res = onRef(t); out.push(res == null ? E.REF : refText(res.r, res.c, t.ra, t.ca)); continue; }
+    if (t.type === 'ref') { const res = onRef(t); refOut(res == null ? E.REF : refText(res.r, res.c, t.ra, t.ca)); continue; }
     if (t.type === 'rows' || t.type === 'cols') {
       const isR = t.type === 'rows';
       const res = onRange(isR ? { r1: t.a.r, r2: t.b.r, c1: null, c2: null } : { c1: t.a.c, c2: t.b.c, r1: null, r2: null }, null, null);
-      if (res == null) { out.push(E.REF); continue; }
-      out.push(isR ? `${t.a.ra ? '$' : ''}${res.r1 + 1}:${t.b.ra ? '$' : ''}${res.r2 + 1}` : `${t.a.ca ? '$' : ''}${colName(res.c1)}:${t.b.ca ? '$' : ''}${colName(res.c2)}`);
+      if (res == null) { refOut(E.REF); continue; }
+      refOut(isR ? `${t.a.ra ? '$' : ''}${res.r1 + 1}:${t.b.ra ? '$' : ''}${res.r2 + 1}` : `${t.a.ca ? '$' : ''}${colName(res.c1)}:${t.b.ca ? '$' : ''}${colName(res.c2)}`);
       continue;
     }
     out.push(t.text);
   }
   return `=${out.join('')}`;
 }
+// Para insertar/borrar y mover en la hoja «name» (v0.0.28): en sus propias fórmulas, las referencias sin hoja y las
+// que dicen su nombre; en las fórmulas de las otras hojas (other = true), solo las que dicen su nombre
+export const scopeFor = (name, other = false) => (other ? (sh) => sameSheet(sh, name) : (sh) => sh == null || sameSheet(sh, name));
 // Insertar (delta +1) o borrar (delta -1) la fila/columna «at» del eje 'r' o 'c'
-export function shiftRefs(raw, axis, at, delta) {
+export function shiftRefs(raw, axis, at, delta, scope = LOCAL_ONLY) {
   const mv1 = (x) => (delta < 0 && x === at ? null : (delta > 0 ? x >= at : x > at) ? x + delta : x);
   const mvRange = (a, b) => {
     if (delta > 0) return [a >= at ? a + 1 : a, b >= at ? b + 1 : b];
@@ -904,9 +960,10 @@ export function shiftRefs(raw, axis, at, delta) {
     const m = mvRange(lo, hi);
     if (!m) return null;
     return { ...R, [k1]: m[0], [k2]: m[1] };
-  });
+  }, scope);
 }
-// Copiar y pegar: las referencias relativas se corren dr filas y dc columnas (las de $ quedan)
+// Copiar y pegar: las referencias relativas se corren dr filas y dc columnas (las de $ quedan; también las de otra
+// hoja, como Excel)
 export function offsetRefs(raw, dr, dc) {
   if (!dr && !dc) return raw;
   const mv = (t, r, c) => {
@@ -920,13 +977,13 @@ export function offsetRefs(raw, dr, dc) {
     }
     const p = mv(a, R.r1, R.c1); const q = mv(b, R.r2, R.c2);
     return p && q ? { r1: p.r, c1: p.c, r2: q.r, c2: q.c } : null;
-  });
+  }, () => true);
 }
 // Cortar y pegar (mover) un rango, como Excel (v0.0.23): src = { r1, c1, r2, c2 } que se movió dr filas y dc columnas.
 // Una referencia a una celda de src pasa al lugar nuevo; un rango entero dentro de src, también. Una referencia a una
 // celda que quedó tapada por lo pegado (en el destino, fuera de src) pasa a #¡REF!. Lo demás queda igual (también las
 // columnas o filas enteras). Sirve para las fórmulas de toda la planilla, las movidas incluidas.
-export function moveRefs(raw, src, dr, dc) {
+export function moveRefs(raw, src, dr, dc, scope = LOCAL_ONLY) {
   if (!dr && !dc) return raw;
   const inS = (r, c) => r >= src.r1 && r <= src.r2 && c >= src.c1 && c <= src.c2;
   const inD = (r, c) => r >= src.r1 + dr && r <= src.r2 + dr && c >= src.c1 + dc && c <= src.c2 + dc;
@@ -940,6 +997,26 @@ export function moveRefs(raw, src, dr, dc) {
     const lo = { r: Math.min(R.r1, R.r2), c: Math.min(R.c1, R.c2) }; const hi = { r: Math.max(R.r1, R.r2), c: Math.max(R.c1, R.c2) };
     if (inS(lo.r, lo.c) && inS(hi.r, hi.c)) { changed = true; return { r1: R.r1 + dr, c1: R.c1 + dc, r2: R.r2 + dr, c2: R.c2 + dc }; }
     return R;
-  });
+  }, scope);
   return changed ? out : raw;
+}
+
+// Renombrar una hoja (v0.0.28): «Vieja!» pasa a «Nueva!» (con comillas si hacen falta); sin cambios devuelve raw
+export function renameSheetRefs(raw, from, to) {
+  let tokens;
+  try { tokens = tokenize(raw.slice(1), 'es'); } catch { return raw; }
+  let changed = false;
+  const out = rebuild(tokens, (t) => { if (t.type === 'sheet' && sameSheet(t.n, from)) { changed = true; return quoteSheet(to); } return null; });
+  return changed ? `=${out}` : raw;
+}
+// Borrar una hoja (v0.0.28): lo que apuntaba a ella pasa a #¡REF! (como Excel); sin cambios devuelve raw
+export function dropSheetRefs(raw, name) {
+  let hit = false;
+  const out = mapRefs(raw, () => { hit = true; return null; }, () => { hit = true; return null; }, (sh) => sameSheet(sh, name));
+  return hit ? out : raw;
+}
+// ¿La fórmula usa otra hoja? (para avisos)
+export function usesSheets(raw) {
+  if (!isFormula(raw) || !/!/.test(raw)) return false;
+  try { return tokenize(raw.slice(1), 'es').some((t) => t.type === 'sheet'); } catch { return false; }
 }

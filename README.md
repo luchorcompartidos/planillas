@@ -35,3 +35,4 @@ Planillas tipo Excel pensadas primero para el celular: web + Android (Capacitor,
 | v0.0.25 | Combinar y separar celdas (Más… o Ctrl+M; también con el .xlsx) y ordenar las filas por una columna (A → Z / Z → A) |
 | v0.0.26 | Reporte con su propio Inmovilizar (encabezado, filas y columnas fijas; aparte de la Grilla) y candado en la barra de vistas para Movilizar / Volver a inmovilizar en esta pantalla |
 | v0.0.27 | Varias hojas por archivo, opcional (⋮ → Configuración…): pestañas abajo para agregar, cambiar, renombrar y borrar hojas, sincronizadas con la nube |
+| v0.0.28 | Varias hojas completas: fórmulas que usan otra hoja (=Hoja2!A1), duplicar y mover hojas, .xlsx con todas las hojas (al importar uno de varias, pregunta) |
