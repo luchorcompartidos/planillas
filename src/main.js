@@ -40,7 +40,7 @@ import {
   initNative, isNative, setStatusBar, minimizeApp, deviceInfo, deliverFile, clipboardWrite, clipboardRead, canShareText, shareText, onAppLink,
 } from './native.js';
 import { colName, parseRef, ref, isNum } from './refs.js';
-import { makeCalc, isFormula, displayValue, valueText, shiftRefs, offsetRefs, FUNCS, FErr } from './formulas.js';
+import { makeCalc, isFormula, displayValue, valueText, shiftRefs, offsetRefs, FUNCS, FErr, autoNf, dateLook } from './formulas.js';
 import { formatRaw, formatNumber } from './formato.js';
 import { takeBase, diff as histDiff, advance as histAdvance, apply as histApply, autoLabel, makeHistory } from './historial.js';
 import { initPwa, canOfferInstall, installApp } from './pwa.js';
@@ -99,9 +99,9 @@ function setCell(r, c, v) {
 }
 // ---------- Fórmulas y formatos (v0.0.18) ----------
 // sheet.cells guarda lo escrito (también «=SUMA(A1:A3)»); el resultado se calcula con makeCalc (una vez por cambio).
-let calc = null; let calcGen = 0; let calcAt = -1;
+let calc = null; let calcGen = 0; let calcAt = -1; let dLook = null;
 function calcNow() {
-  if (!calc || calc.cells !== sheet.cells || calcAt !== calcGen) { calc = makeCalc(sheet.cells); calcAt = calcGen; }
+  if (!calc || calc.cells !== sheet.cells || calcAt !== calcGen) { calc = makeCalc(sheet.cells); calcAt = calcGen; dLook = dateLook(sheet.cells, sheet.styles); }
   return calc;
 }
 const resultAt = (r, c) => calcNow().get(ref(r, c));
@@ -111,7 +111,7 @@ function val(r, c) { const raw = getCell(r, c); return isFormula(raw) ? valueTex
 function shown(r, c) {
   const k = ref(r, c); const raw = sheet.cells[k] || '';
   const st = sheet.styles && sheet.styles[k]; const nf = st && st.nf;
-  if (isFormula(raw)) return displayValue(calcNow().get(k), nf);
+  if (isFormula(raw)) return displayValue(calcNow().get(k), nf || autoNf(raw, dLook)); // =HOY() sin formato: se ve como fecha (v0.0.22)
   return nf && raw ? formatRaw(raw, nf) : raw;
 }
 // Clases de la celda: número (a la derecha) y error de fórmula (en rojo)
@@ -177,7 +177,13 @@ function onLeave() {
   flushNow();
 }
 window.addEventListener('pagehide', onLeave);
-document.addEventListener('visibilitychange', () => { if (document.hidden) onLeave(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) onLeave(); else refreshVolatile(); });
+// HOY() y AHORA() (v0.0.22): como en Excel, se recalculan con cada cambio; además, al volver a la app (otro día u otra hora)
+function refreshVolatile() {
+  if (!sheet || editing || !calcNow().hasVolatile()) return;
+  calcGen++;
+  if (view === 'tabla') repaintFormulas(); else if (view === 'reporte') renderReport();
+}
 
 // ---------- Deshacer / Rehacer general (Etapa 2c-2, v0.0.19) ----------
 // Cada guardado (save) registra qué claves cambiaron desde el anterior (historial.js): celdas, formato, anchos, altos,
@@ -2989,7 +2995,7 @@ function showVersion() {
   const r = release;
   const dev = deviceInfo();
   openDialog(`Planillas v${APP_VERSION}`, `
-    <p>${isNative ? 'App Android' : document.documentElement.classList.contains('pwa') ? 'App instalada (web)' : 'Versión web'} · prueba de concepto (paso 11)</p>
+    <p>${isNative ? 'App Android' : document.documentElement.classList.contains('pwa') ? 'App instalada (web)' : 'Versión web'} · prueba de concepto (paso 10)</p>
     <p>Fecha de la versión: ${r && r.tag === `v${APP_VERSION}` ? esc(formatDate(r.fileDate)) : 'sin datos'}</p>
     ${r && isNewer(r.tag) ? `<p><b>Hay una versión nueva: ${esc(r.tag)}</b></p>` : ''}
     ${dev ? `<p>Equipo: ${esc(dev)}</p>` : ''}

@@ -52,7 +52,7 @@ check('barra de fórmula muestra la fórmula', await page.$eval('#formula', (x) 
 await typeAt('C2', '4');
 check('recalcula D2 y D5', await txt(td(1, 3)) === '14' && await txt(td(4, 3)) === '3614', `${await txt(td(1, 3))} ${await txt(td(4, 3))}`);
 // Error con aviso
-await typeAt('F2', '=BUSCARV(1;A1:B2;2)');
+await typeAt('F2', '=BUSCARH(1;A1:B2;2)');
 check('error #¿NOMBRE?', await txt(td(1, 5)) === '#¿NOMBRE?' && await page.$eval(td(1, 5), (x) => x.classList.contains('err')));
 check('aviso del error', /no existe/.test(await snackTxt()), await snackTxt());
 await typeAt('F3', '=F3+1');

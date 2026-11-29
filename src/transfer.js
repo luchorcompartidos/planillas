@@ -6,7 +6,8 @@
 //   colW:   { 0: ancho en caracteres de Excel },  rowH: { 0: alto en puntos },
 //   frz:    { r, c } filas y columnas inmovilizadas (v0.0.15; se lee y se escribe en views de la hoja) }
 import { parseRef, ref, toNumber, toDate } from './refs.js';
-import { translateFormula, isFormula, makeCalc, exportResult, valueText } from './formulas.js';
+import { translateFormula, isFormula, makeCalc, exportResult, valueText, autoNf, dateLook } from './formulas.js';
+import { isDateNf, formatNumber } from './formato.js';
 
 export { toNumber, toDate };
 
@@ -323,7 +324,7 @@ export async function toXlsx(file) {
   for (const [r, h] of Object.entries(file.rowH || {})) ws.getRow(+r + 1).height = h;
   const styles = file.styles || {};
   const keys = new Set([...Object.keys(file.cells || {}), ...Object.keys(styles)]);
-  const calc = makeCalc(file.cells || {});
+  const calc = makeCalc(file.cells || {}); const look = dateLook(file.cells || {}, styles);
   for (const k of keys) {
     const p = parseRef(k);
     if (!p) continue;
@@ -336,7 +337,8 @@ export async function toXlsx(file) {
     if (en) {
       const result = exportResult(calc.get(k));
       cell.value = result === undefined ? { formula: en } : { formula: en, result };
-      if (st.nf) cell.numFmt = st.nf;
+      const nf = st.nf || autoNf(raw, look); // =HOY() sin formato: va con formato de fecha, como lo deja Excel (v0.0.22)
+      if (nf) cell.numFmt = nf;
     } else {
       const { value, nf } = isFormula(raw) ? { value: raw } : excelValue(raw, st.nf);
       if (value != null) cell.value = value;
@@ -384,12 +386,15 @@ function extent(file) {
 export function toCsv(file, sep = ';') {
   const { mr, mc } = extent(file);
   const lines = [];
-  const calc = makeCalc(file.cells || {});
+  const calc = makeCalc(file.cells || {}); const look = dateLook(file.cells || {}, file.styles);
   for (let r = 0; r <= mr; r++) {
     const row = [];
     for (let c = 0; c <= mc; c++) {
       let v = file.cells[ref(r, c)] || '';
-      if (isFormula(v)) v = valueText(calc.get(ref(r, c))); // el CSV lleva el resultado (v0.0.18)
+      if (isFormula(v)) { // el CSV lleva el resultado (v0.0.18); una fecha (=HOY(), o con formato de fecha) como fecha (v0.0.22)
+        const x = calc.get(ref(r, c)); const nf = (file.styles && file.styles[ref(r, c)] && file.styles[ref(r, c)].nf) || autoNf(v, look);
+        v = typeof x === 'number' && nf && isDateNf(nf) ? formatNumber(x, nf) : valueText(x);
+      }
       if (toNumber(v)) v = sep === ';' ? v.trim().replace('.', ',') : v.trim().replace(',', '.');
       if (/["\r\n]/.test(v) || v.includes(sep) || /^\s|\s$/.test(v)) v = `"${v.replace(/"/g, '""')}"`;
       row.push(v);

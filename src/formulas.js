@@ -5,8 +5,8 @@
 // recalcula); al importar se traducen al castellano. Referencias A1, $A$1, rangos A1:B5, columnas A:A y filas 1:3.
 // Operadores: + - * / ^ & = <> < > <= >= y % (por ciento). Errores como Excel: #¡REF!, #¡VALOR!, #¿NOMBRE?, #¡DIV/0!,
 // #¡NUM!, #N/D; además #¡CIRCULAR! (la fórmula usa su propio resultado) y #¡ERROR! (fórmula mal escrita).
-import { parseRef, ref, colName, toNumber, toDate, dateSerial } from './refs.js';
-import { fmtGeneral, formatNumber, fromSpanishFmt } from './formato.js';
+import { parseRef, ref, colName, toNumber, toDate, dateSerial, serialDate } from './refs.js';
+import { fmtGeneral, formatNumber, fromSpanishFmt, isDateNf } from './formato.js';
 
 export class FErr {
   constructor(code, msg = '') { this.code = code; this.msg = msg; }
@@ -33,6 +33,15 @@ export const FUNCS = [
   { es: 'REDONDEAR', en: 'ROUND', g: 'Números', args: 'número; decimales', d: 'Redondea a esos decimales' },
   { es: 'ENTERO', en: 'INT', g: 'Números', args: 'número', d: 'Redondea hacia abajo al entero' },
   { es: 'ABS', en: 'ABS', g: 'Números', args: 'número', d: 'Valor absoluto (sin signo)' },
+  { es: 'SUMAR.SI', rg: 1, en: 'SUMIF', g: 'Condicionales', args: 'rango; criterio; [rango_suma]', d: 'Suma lo que cumple, ej. ">1000" o "Bebidas"' },
+  { es: 'CONTAR.SI', rg: 1, en: 'COUNTIF', g: 'Condicionales', args: 'rango; criterio', d: 'Cuenta lo que cumple (también "<>x", "a*")' },
+  { es: 'PROMEDIO.SI', rg: 1, en: 'AVERAGEIF', g: 'Condicionales', args: 'rango; criterio; [rango_promedio]', d: 'Promedio de lo que cumple' },
+  { es: 'SUMAR.SI.CONJUNTO', rg: 1, en: 'SUMIFS', g: 'Condicionales', args: 'rango_suma; rango1; criterio1; [rango2; criterio2]; …', d: 'Suma lo que cumple todos los criterios' },
+  { es: 'CONTAR.SI.CONJUNTO', rg: 1, en: 'COUNTIFS', g: 'Condicionales', args: 'rango1; criterio1; [rango2; criterio2]; …', d: 'Cuenta lo que cumple todos los criterios' },
+  { es: 'BUSCARV', rg: 1, en: 'VLOOKUP', g: 'Búsqueda', args: 'buscado; rango; columna; [ordenado]', d: 'Busca en la 1.ª columna (FALSO = exacto)' },
+  { es: 'BUSCARX', rg: 1, en: 'XLOOKUP', x: 1, g: 'Búsqueda', args: 'buscado; donde_buscar; que_devolver; [si_no_está]; [modo]; [orden]', d: 'Busca y devuelve (Excel 2021/365 y Sheets)' },
+  { es: 'COINCIDIR', rg: 1, en: 'MATCH', g: 'Búsqueda', args: 'buscado; rango; [tipo]', d: 'Posición de lo buscado (0 = exacto)' },
+  { es: 'INDICE', rg: 1, en: 'INDEX', g: 'Búsqueda', args: 'rango; fila; [columna]', d: 'El valor de esa fila y columna del rango' },
   { es: 'SI', en: 'IF', g: 'Lógicas', args: 'condición; si_verdadero; [si_falso]', d: 'Un valor u otro según la condición' },
   { es: 'SI.ERROR', en: 'IFERROR', g: 'Lógicas', args: 'valor; si_error', d: 'Otro valor si hay un error' },
   { es: 'Y', en: 'AND', g: 'Lógicas', args: 'lógico1; [lógico2]; …', d: 'VERDADERO si todas lo son' },
@@ -40,6 +49,8 @@ export const FUNCS = [
   { es: 'NO', en: 'NOT', g: 'Lógicas', args: 'lógico', d: 'Invierte VERDADERO y FALSO' },
   { es: 'LARGO', en: 'LEN', g: 'Texto', args: 'texto', d: 'Cantidad de caracteres' },
   { es: 'CONCATENAR', en: 'CONCATENATE', g: 'Texto', args: 'texto1; [texto2]; …', d: 'Une textos (también con &)' },
+  { es: 'CONCAT', en: 'CONCAT', x: 1, g: 'Texto', args: 'texto1; [texto2]; …', d: 'Une textos y rangos (Excel 2019+ y Sheets)' },
+  { es: 'UNIRCADENAS', en: 'TEXTJOIN', x: 1, g: 'Texto', args: 'separador; ignorar_vacías; texto1; …', d: 'Une con un separador (Excel 2019+ y Sheets)' },
   { es: 'IZQUIERDA', en: 'LEFT', g: 'Texto', args: 'texto; [cantidad]', d: 'Los primeros caracteres' },
   { es: 'DERECHA', en: 'RIGHT', g: 'Texto', args: 'texto; [cantidad]', d: 'Los últimos caracteres' },
   { es: 'EXTRAE', en: 'MID', g: 'Texto', args: 'texto; posición; cantidad', d: 'Caracteres desde una posición' },
@@ -53,10 +64,17 @@ export const FUNCS = [
   { es: 'REPETIR', en: 'REPT', g: 'Texto', args: 'texto; veces', d: 'Repite un texto' },
   { es: 'TEXTO', en: 'TEXT', g: 'Texto', args: 'valor; "formato"', d: 'Número con formato, ej. "#.##0,00"' },
   { es: 'VALOR', en: 'VALUE', g: 'Texto', args: 'texto', d: 'Pasa un texto a número' },
+  { es: 'HOY', en: 'TODAY', g: 'Fechas', args: '', d: 'La fecha de hoy' },
+  { es: 'AHORA', en: 'NOW', g: 'Fechas', args: '', d: 'La fecha y la hora de ahora' },
+  { es: 'FECHA', en: 'DATE', g: 'Fechas', args: 'año; mes; día', d: 'Arma una fecha' },
+  { es: 'DIA', en: 'DAY', g: 'Fechas', args: 'fecha', d: 'El día del mes (1 a 31)' },
+  { es: 'MES', en: 'MONTH', g: 'Fechas', args: 'fecha', d: 'El mes (1 a 12)' },
+  { es: 'AÑO', en: 'YEAR', g: 'Fechas', args: 'fecha', d: 'El año' },
 ];
-const BY_ES = new Map(FUNCS.map((f) => [f.es, f]));
+// rg: una celda sola cuenta como rango. x: función nueva de Excel (en el .xlsx va con el prefijo «_xlfn.»; en un Excel más viejo se ve #¿NOMBRE?)
+const fold = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+const BY_ES = new Map(FUNCS.map((f) => [fold(f.es), f]));
 const BY_EN = new Map(FUNCS.map((f) => [f.en, f]));
-const fold = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase();
 // Nombre escrito (castellano o inglés, con o sin acentos, mayúsculas o no) → función
 const lookupFn = (name) => { const u = fold(name).replace(/^_XLFN\./, ''); return BY_ES.get(u) || BY_EN.get(u) || null; };
 
@@ -275,6 +293,142 @@ const S = (a, i, def = '') => { const v = a[i]; if (v === undefined) return def;
 const N = (a, i, def = 0) => { const v = a[i]; if (v === undefined) return def; return num(scalar(v)); };
 const firstErr = (...xs) => xs.find(isErr);
 
+// Comodines de Excel: ? = un carácter, * = cualquier cantidad, ~ = el siguiente va tal cual (HALLAR, criterios, búsquedas)
+function wildSrc(f) {
+  let re = '';
+  for (let i = 0; i < f.length; i++) {
+    const ch = f[i];
+    if (ch === '~' && (f[i + 1] === '?' || f[i + 1] === '*' || f[i + 1] === '~')) { re += `\\${f[i + 1]}`; i++; } else if (ch === '?') re += '[\\s\\S]'; else if (ch === '*') re += '[\\s\\S]*?'; else re += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+  return re;
+}
+const hasWild = (s) => /[?*~]/.test(s);
+const up = (s) => s.toLocaleUpperCase('es');
+// Número de una celda para comparar con un criterio numérico (una fecha escrita «dd/mm/aaaa» cuenta como fecha)
+function numOf(v) {
+  if (typeof v === 'number') return v;
+  if (typeof v === 'string') { const n = toNumber(v); if (n) return n.n; const d = toDate(v); if (d) return dateSerial(d.date); }
+  return null;
+}
+// Criterio de SUMAR.SI, CONTAR.SI…: 5, "5", ">1000", "<>x", "a*", "", "<>", ">=01/01/2026" → función (valor) → sí/no
+function criterion(c) {
+  if (isErr(c)) return c;
+  if (c == null) c = '';
+  if (typeof c === 'number') return (v) => numOf(v) === c;
+  if (typeof c === 'boolean') return (v) => v === c;
+  const m = /^(<=|>=|<>|<|>|=)?([\s\S]*)$/.exec(String(c));
+  const op = m[1] || '='; const rest = m[2];
+  const nOp = toNumber(rest)?.n ?? (toDate(rest) ? dateSerial(toDate(rest).date) : null);
+  const cmpOk = (d) => ({ '=': d === 0, '<>': d !== 0, '<': d < 0, '>': d > 0, '<=': d <= 0, '>=': d >= 0 }[op]);
+  if (nOp != null) {
+    return (v) => {
+      if (isErr(v)) return false;
+      const x = numOf(v);
+      if (x == null) return op === '<>';
+      return cmpOk(x === nOp ? 0 : x < nOp ? -1 : 1);
+    };
+  }
+  if (rest === '') {
+    if (op === '=') return (v) => v == null || v === '';
+    if (op === '<>') return (v) => v != null && v !== '';
+    return () => false;
+  }
+  const B = /^(VERDADERO|TRUE)$/i.test(rest) ? true : /^(FALSO|FALSE)$/i.test(rest) ? false : null;
+  if (B != null && (op === '=' || op === '<>')) return (v) => (v === B) === (op === '=');
+  if (op === '=' || op === '<>') {
+    const rx = new RegExp(`^${wildSrc(rest)}$`, 'i');
+    return (v) => (typeof v === 'string' && rx.test(v)) === (op === '=');
+  }
+  return (v) => typeof v === 'string' && cmpOk(collator.compare(v, rest));
+}
+const notRange = (k) => new FErr(E.VALOR, `${k} tiene que ser un rango (ej. A2:A100)`);
+// Recorre los rangos (todos del mismo tamaño) y llama a hit(i, j) donde se cumplen todos los criterios.
+// Lo que queda fuera de los datos de la planilla está vacío en todos: se cuenta de una vez (blanks).
+function condScan(ranges, tests, hit) {
+  const H = ranges[0].h; const W = ranges[0].w;
+  if (ranges.some((r) => r.h !== H || r.w !== W)) return new FErr(E.VALOR, 'Los rangos tienen que tener el mismo tamaño');
+  const eh = Math.max(...ranges.map((r) => r.eh)); const ew = Math.max(...ranges.map((r) => r.ew));
+  for (let i = 0; i < eh; i++) {
+    for (let j = 0; j < ew; j++) {
+      if (tests.every((t, k) => t(ranges[k].at(i, j)))) { const e = hit(i, j); if (e) return e; }
+    }
+  }
+  const blanks = H * W - eh * ew;
+  return { blanks: blanks > 0 && tests.every((t) => t(null)) ? blanks : 0 };
+}
+function condArgs(a, from) { // pares rango; criterio desde la posición from
+  const ranges = []; const tests = [];
+  for (let k = from; k < a.length; k += 2) {
+    if (!isRange(a[k])) return notRange(`El argumento ${k + 1}`);
+    const t = criterion(scalar(a[k + 1]));
+    if (isErr(t)) return t;
+    ranges.push(a[k]); tests.push(t);
+  }
+  return { ranges, tests };
+}
+function sumIf(sumR, ranges, tests) {
+  let s = 0; let n = 0;
+  const r = condScan(ranges, tests, (i, j) => {
+    const v = sumR.at(i, j);
+    if (isErr(v)) return v;
+    if (typeof v === 'number') { s += v; n++; }
+    return null;
+  });
+  return isErr(r) ? r : { s: Number(s.toPrecision(15)), n };
+}
+// Búsquedas: igualdad (texto sin mayúsculas, con comodines si wild) y «el más cercano» en datos ordenados
+function same(x, v, rx) {
+  if (v == null || isErr(v)) return false;
+  if (typeof x === 'string') return typeof v === 'string' && (rx ? rx.test(v) : up(v) === up(x));
+  return typeof v === typeof x && v === x;
+}
+const lookRx = (x, wild) => (wild && typeof x === 'string' && hasWild(x) ? new RegExp(`^${wildSrc(x)}$`, 'i') : null);
+function findExact(get, n, x, wild, rev = false) {
+  const rx = lookRx(x, wild);
+  for (let k = 0; k < n; k++) { const i = rev ? n - 1 - k : k; if (same(x, get(i), rx)) return i; }
+  return -1;
+}
+// Ordenado de menor a mayor: el último ≤ x (desc: ordenado de mayor a menor, el último ≥ x), como BUSCARV y COINCIDIR
+function findSorted(get, n, x, desc = false) {
+  let best = -1;
+  for (let i = 0; i < n; i++) {
+    const v = get(i);
+    if (v == null || isErr(v) || typeRank(v) !== typeRank(x)) continue;
+    const d = compare(v, x);
+    if (desc ? d >= 0 : d <= 0) best = i; else break;
+  }
+  return best;
+}
+// BUSCARX con modo -1 (exacto o el siguiente menor) o 1 (exacto o el siguiente mayor): no hace falta que esté ordenado
+function findNearest(get, n, x, mode, rev) {
+  const ex = findExact(get, n, x, false, rev);
+  if (ex >= 0) return ex;
+  let best = -1; let bv;
+  for (let k = 0; k < n; k++) {
+    const i = rev ? n - 1 - k : k; const v = get(i);
+    if (v == null || isErr(v) || typeRank(v) !== typeRank(x)) continue;
+    const d = compare(v, x);
+    if (mode < 0 ? d < 0 : d > 0) { if (best < 0 || (mode < 0 ? compare(v, bv) > 0 : compare(v, bv) < 0)) { best = i; bv = v; } }
+  }
+  return best;
+}
+const notFound = (x) => new FErr(E.ND, `No se encontró «${str(x)}»`);
+const vec = (t) => (t.w === 1 ? { n: t.h, get: (i) => t.at(i, 0) } : t.h === 1 ? { n: t.w, get: (i) => t.at(0, i) } : null);
+// Fechas: número de serie de Excel con la fecha (y la hora) de este dispositivo
+function nowSerial(withTime) {
+  const d = new Date();
+  return dateSerial(new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), withTime ? d.getHours() : 0, withTime ? d.getMinutes() : 0, withTime ? d.getSeconds() : 0)));
+}
+const datePart = (a, part) => need(a, 1, 1) || (() => {
+  const n = N(a, 0);
+  if (isErr(n)) return n;
+  if (n < 0) return new FErr(E.NUM, 'La fecha no puede ser negativa');
+  const d = serialDate(Math.floor(n));
+  return part === 'd' ? d.getUTCDate() : part === 'm' ? d.getUTCMonth() + 1 : d.getUTCFullYear();
+})();
+const MAXTXT = 32767;
+const VOLATILE = /\b(HOY|AHORA|TODAY|NOW)\s*\(/i;
+
 const IMPL = {
   SUMA: (a) => { const n = numbers(a); return isErr(n) ? n : Number(n.reduce((s, x) => s + x, 0).toPrecision(15)); },
   PROMEDIO: (a) => { const n = numbers(a); if (isErr(n)) return n; return n.length ? Number((n.reduce((s, x) => s + x, 0) / n.length).toPrecision(15)) : new FErr(E.DIV0, 'No hay números para promediar'); },
@@ -317,12 +471,7 @@ const IMPL = {
     const f = S(a, 0); const s = S(a, 1); const st = N(a, 2, 1);
     if (firstErr(f, s, st)) return firstErr(f, s, st);
     if (st < 1 || st > s.length + 1) return new FErr(E.VALOR, 'La posición de inicio está fuera del texto');
-    let re = '';
-    for (let i = 0; i < f.length; i++) {
-      const ch = f[i];
-      if (ch === '~' && (f[i + 1] === '?' || f[i + 1] === '*' || f[i + 1] === '~')) { re += `\\${f[i + 1]}`; i++; } else if (ch === '?') re += '[\\s\\S]'; else if (ch === '*') re += '[\\s\\S]*?'; else re += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    }
-    const rx = new RegExp(re, 'gi'); rx.lastIndex = Math.trunc(st) - 1;
+    const rx = new RegExp(wildSrc(f), 'gi'); rx.lastIndex = Math.trunc(st) - 1;
     const m = rx.exec(s);
     return m ? m.index + 1 : new FErr(E.VALOR, `No se encontró «${f}»`);
   })(),
@@ -347,7 +496,162 @@ const IMPL = {
     if (/^-?\d{1,3}(\.\d{3})+(,\d+)?%?$/.test(s)) s = s.replace(/\./g, ''); // «1.234,5»
     const n = num(s);
     return isErr(n) ? new FErr(E.VALOR, `«${str(v)}» no es un número`) : n;
+  })(),  // ---------- Condicionales (v0.0.22) ----------
+  'SUMAR.SI': (a) => need(a, 2, 3) || (() => {
+    if (!isRange(a[0])) return notRange('El rango');
+    const t = criterion(scalar(a[1]));
+    if (isErr(t)) return t;
+    const sr = a.length > 2 && a[2] !== undefined ? a[2] : a[0];
+    if (!isRange(sr)) return notRange('El rango a sumar');
+    const r = sumIf(sr, [a[0]], [t]);
+    return isErr(r) ? r : r.s;
   })(),
+  'CONTAR.SI': (a) => need(a, 2, 2) || (() => {
+    if (!isRange(a[0])) return notRange('El rango');
+    const t = criterion(scalar(a[1]));
+    if (isErr(t)) return t;
+    let k = 0;
+    const r = condScan([a[0]], [t], () => { k++; return null; });
+    return isErr(r) ? r : k + r.blanks;
+  })(),
+  'PROMEDIO.SI': (a) => need(a, 2, 3) || (() => {
+    if (!isRange(a[0])) return notRange('El rango');
+    const t = criterion(scalar(a[1]));
+    if (isErr(t)) return t;
+    const sr = a.length > 2 && a[2] !== undefined ? a[2] : a[0];
+    if (!isRange(sr)) return notRange('El rango a promediar');
+    const r = sumIf(sr, [a[0]], [t]);
+    if (isErr(r)) return r;
+    return r.n ? Number((r.s / r.n).toPrecision(15)) : new FErr(E.DIV0, 'Ningún número cumple el criterio');
+  })(),
+  'SUMAR.SI.CONJUNTO': (a) => {
+    if (a.length < 3 || a.length % 2 === 0) return new FErr(E.VALOR, 'Va el rango a sumar y después pares rango; criterio');
+    if (!isRange(a[0])) return notRange('El rango a sumar');
+    const p = condArgs(a, 1);
+    if (isErr(p)) return p;
+    const r = sumIf(a[0], [a[0], ...p.ranges], [() => true, ...p.tests]);
+    return isErr(r) ? r : r.s;
+  },
+  'CONTAR.SI.CONJUNTO': (a) => {
+    if (a.length < 2 || a.length % 2 === 1) return new FErr(E.VALOR, 'Van pares rango; criterio');
+    const p = condArgs(a, 0);
+    if (isErr(p)) return p;
+    let k = 0;
+    const r = condScan(p.ranges, p.tests, () => { k++; return null; });
+    return isErr(r) ? r : k + r.blanks;
+  },
+  // ---------- Búsqueda (v0.0.22) ----------
+  BUSCARV: (a) => need(a, 3, 4) || (() => {
+    const x = scalar(a[0]);
+    if (isErr(x)) return x;
+    if (x == null) return new FErr(E.ND, 'La celda con lo buscado está vacía');
+    const t = a[1];
+    if (!isRange(t)) return notRange('El segundo argumento');
+    const k = N(a, 2);
+    if (isErr(k)) return k;
+    const col = Math.trunc(k);
+    if (col < 1) return new FErr(E.VALOR, 'La columna va desde 1');
+    if (col > t.w) return new FErr(E.REF, `El rango tiene ${t.w} columna${t.w > 1 ? 's' : ''}`);
+    const ord = a.length < 4 ? true : a[3] === undefined ? false : bool(scalar(a[3]));
+    if (isErr(ord)) return ord;
+    const n = Math.min(t.h, Math.max(t.eh, 1)); const get = (i) => t.at(i, 0);
+    const i = ord ? findSorted(get, n, x) : findExact(get, n, x, true);
+    if (i < 0) return notFound(x);
+    const v = t.at(i, col - 1);
+    return v == null ? 0 : v;
+  })(),
+  BUSCARX: (a) => need(a, 3, 6) || (() => {
+    const x = scalar(a[0]);
+    if (isErr(x)) return x;
+    const L = a[1]; const R = a[2];
+    if (!isRange(L)) return notRange('Dónde buscar');
+    if (!isRange(R)) return notRange('Qué devolver');
+    const V = vec(L);
+    if (!V) return new FErr(E.VALOR, 'Dónde buscar tiene que ser una sola fila o una sola columna');
+    const vert = L.w === 1 && L.h > 1;
+    if (vert ? R.h !== L.h : R.w !== L.w) return new FErr(E.VALOR, 'Dónde buscar y qué devolver tienen que tener el mismo largo');
+    const m0 = N(a, 4, 0); const s0 = N(a, 5, 1);
+    if (firstErr(m0, s0)) return firstErr(m0, s0);
+    const mode = Math.trunc(m0); const sm = Math.trunc(s0);
+    if (![0, -1, 1, 2].includes(mode)) return new FErr(E.VALOR, 'El modo va de -1 a 2');
+    if (![1, -1, 2, -2].includes(sm)) return new FErr(E.VALOR, 'El orden de búsqueda es 1, -1, 2 o -2');
+    const rev = sm < 0;
+    const n = Math.min(V.n, Math.max(vert ? L.eh : L.ew, 1));
+    const xx = x == null ? '' : x;
+    const i = mode === 0 || mode === 2 ? findExact(V.get, n, xx, mode === 2, rev) : findNearest(V.get, n, xx, mode, rev);
+    if (i < 0) {
+      if (a.length > 3 && a[3] !== undefined) { const alt = scalar(a[3]); return alt == null ? 0 : alt; }
+      return notFound(xx);
+    }
+    if (vert ? R.w === 1 : R.h === 1) { const v = vert ? R.at(i, 0) : R.at(0, i); return v == null ? 0 : v; }
+    return vert ? R.sub(i, i, 0, R.w - 1) : R.sub(0, R.h - 1, i, i); // varias columnas: un rango (sirve dentro de SUMA…)
+  })(),
+  COINCIDIR: (a) => need(a, 2, 3) || (() => {
+    const x = scalar(a[0]);
+    if (isErr(x)) return x;
+    if (x == null) return new FErr(E.ND, 'La celda con lo buscado está vacía');
+    if (!isRange(a[1])) return notRange('El segundo argumento');
+    const V = vec(a[1]);
+    if (!V) return new FErr(E.ND, 'El rango tiene que ser una sola fila o una sola columna');
+    const ty = a.length < 3 ? 1 : a[2] === undefined ? 0 : N(a, 2);
+    if (isErr(ty)) return ty;
+    const n = Math.min(V.n, Math.max(a[1].w === 1 ? a[1].eh : a[1].ew, 1));
+    const i = ty === 0 ? findExact(V.get, n, x, true) : findSorted(V.get, n, x, ty < 0);
+    return i < 0 ? notFound(x) : i + 1;
+  })(),
+  INDICE: (a) => need(a, 2, 3) || (() => {
+    const t = a[0];
+    const fr = N(a, 1); const fc = a.length > 2 ? N(a, 2) : null;
+    if (firstErr(fr, fc)) return firstErr(fr, fc);
+    if (!isRange(t)) return (fr <= 1 && (fc == null || fc <= 1)) ? (t == null ? 0 : t) : new FErr(E.REF, 'Fuera del valor');
+    let r = Math.trunc(fr); let c = fc == null ? null : Math.trunc(fc);
+    if (c == null) { if (t.h === 1) { c = r; r = 1; } else c = t.w === 1 ? 1 : 0; }
+    if (r < 0 || c < 0) return new FErr(E.VALOR, 'La fila y la columna van desde 1 (0 = entera)');
+    if (r > t.h || c > t.w) return new FErr(E.REF, `El rango tiene ${t.h} fila${t.h > 1 ? 's' : ''} y ${t.w} columna${t.w > 1 ? 's' : ''}`);
+    if (r > 0 && c > 0) { const v = t.at(r - 1, c - 1); return v == null ? 0 : v; }
+    return t.sub(r ? r - 1 : 0, r ? r - 1 : t.h - 1, c ? c - 1 : 0, c ? c - 1 : t.w - 1);
+  })(),
+  // ---------- Texto (v0.0.22) ----------
+  CONCAT: (a) => {
+    let out = '';
+    const e = eachVal(a, (v) => { if (isErr(v)) return v; out += str(v); return out.length > MAXTXT ? new FErr(E.VALOR, 'El texto queda demasiado largo') : null; });
+    return e || out;
+  },
+  UNIRCADENAS: (a) => {
+    if (a.length < 3) return new FErr(E.VALOR, 'Lleva separador; ignorar_vacías; texto1; …');
+    const sep = S(a, 0); const ign = bool(scalar(a[1]));
+    if (firstErr(sep, ign)) return firstErr(sep, ign);
+    const parts = []; let len = 0;
+    const add = (v) => {
+      if (isErr(v)) return v;
+      const s = str(v);
+      if (ign && s === '') return null;
+      parts.push(s); len += s.length + sep.length;
+      return len > MAXTXT ? new FErr(E.VALOR, 'El texto queda demasiado largo') : null;
+    };
+    for (const x of a.slice(2)) {
+      if (isRange(x)) {
+        const H = ign ? x.eh : x.h; const W = ign ? x.ew : x.w; // ignorando vacías, lo que está fuera de los datos no suma nada
+        for (let i = 0; i < H; i++) for (let j = 0; j < W; j++) { const e = add(x.at(i, j)); if (e) return e; }
+      } else { const e = add(x); if (e) return e; }
+    }
+    return parts.join(sep);
+  },
+  // ---------- Fechas (v0.0.22): números de serie de Excel (días desde el 30/12/1899) ----------
+  HOY: (a) => need(a, 0, 0) || nowSerial(false),
+  AHORA: (a) => need(a, 0, 0) || Number(nowSerial(true).toPrecision(15)),
+  FECHA: (a) => need(a, 3, 3) || (() => {
+    const y = N(a, 0); const m = N(a, 1); const d = N(a, 2);
+    if (firstErr(y, m, d)) return firstErr(y, m, d);
+    let Y = Math.trunc(y);
+    if (Y < 0 || Y > 9999) return new FErr(E.NUM, 'El año va de 0 a 9999');
+    if (Y < 1900) Y += 1900; // como Excel: FECHA(26;1;1) = 1/1/1926
+    const s = dateSerial(new Date(Date.UTC(Y, Math.trunc(m) - 1, Math.trunc(d))));
+    return s < 0 || s > 2958465 ? new FErr(E.NUM, 'Fecha fuera de rango') : s;
+  })(),
+  DIA: (a) => datePart(a, 'd'),
+  MES: (a) => datePart(a, 'm'),
+  'AÑO': (a) => datePart(a, 'y'),
 };
 
 // Calculadora de una planilla: cells = { "A1": "texto" }. Cada valor se calcula una vez (memo); se arma otra al cambiar algo.
@@ -375,7 +679,15 @@ export function makeCalc(cells) {
       const ps = keys.filter((p) => p.r >= r1 && p.r <= r2 && p.c >= c1 && p.c <= c2).sort((a, b) => a.r - b.r || a.c - b.c);
       for (const p of ps) { const v = cell(p.r, p.c); if (v !== null) vals.push(v); }
     }
-    return { rng: true, vals, h, w, first: h === 1 && w === 1 ? cell(r1, c1) : undefined };
+    // at(i, j): celda de esa posición del rango (sin límite: más allá de los datos, null); eh/ew: filas y columnas del
+    // rango que caen dentro de los datos de la planilla (más allá, todo vacío); sub(): parte del rango (INDICE)
+    const eh = Math.max(0, Math.min(h, X.mr - r1 + 1)); const ew = Math.max(0, Math.min(w, X.mc - c1 + 1));
+    return {
+      rng: true, vals, h, w, eh, ew,
+      at: (i, j) => cell(r1 + i, c1 + j),
+      sub: (i1, i2, j1, j2) => range({ r1: r1 + i1, r2: r1 + i2, c1: c1 + j1, c2: c1 + j2 }),
+      first: h === 1 && w === 1 ? cell(r1, c1) : undefined,
+    };
   }
   function ev(n) {
     switch (n.t) {
@@ -421,7 +733,8 @@ export function makeCalc(cells) {
           const alt = ev(n.args[1]);
           return alt === undefined ? 0 : alt;
         }
-        const args = n.args.map(ev);
+        // En las condicionales y las búsquedas, una celda sola (A1) cuenta como rango de 1 × 1 (como en Excel)
+        const args = n.f.rg ? n.args.map((x) => (x.t === 'ref' ? range({ r1: x.r, r2: x.r, c1: x.c, c2: x.c }) : ev(x))) : n.args.map(ev);
         return IMPL[name](args);
       }
       default: return new FErr(E.ERROR, 'La fórmula está mal escrita');
@@ -463,7 +776,38 @@ export function makeCalc(cells) {
     // Valor de la celda "A1": número, texto, VERDADERO/FALSO, FErr o null (vacía)
     get(k) { if (!warm) warmUp(); const p = parseRef(k); return p ? cell(p.r, p.c) : null; },
     hasFormulas() { extent(); return keys.some((p) => isFormula(cells[ref(p.r, p.c)])); },
+    // Tiene HOY() o AHORA(): el resultado cambia con el tiempo (se recalcula al volver a la app)
+    hasVolatile() { extent(); return keys.some((p) => { const v = cells[ref(p.r, p.c)]; return isFormula(v) && VOLATILE.test(v); }); },
   };
+}
+
+// Formato automático de fecha (como Excel al escribir =HOY()): si la fórmula es HOY(), AHORA() o FECHA(…), sola o
+// sumándole o restándole días (=HOY()+30), o una celda con fecha más días (=D2+30, con look). Una resta de dos fechas
+// da días: sin formato. Solo si la celda no tiene un formato propio.
+const DATE_NF = { HOY: 'dd/mm/yyyy', FECHA: 'dd/mm/yyyy', AHORA: 'dd/mm/yyyy hh:mm' };
+function nfOf(n, look, d) {
+  if (n.t === 'fn') return DATE_NF[n.f.es] || null;
+  if (n.t === 'ref') return look && d < 8 ? look(n.r, n.c, d + 1) : null;
+  if (n.t === 'bin' && (n.op === '+' || n.op === '-')) {
+    const x = nfOf(n.a, look, d); const y = nfOf(n.b, look, d);
+    if (n.op === '-') return x && !y ? x : null;
+    return x && y ? null : x || y;
+  }
+  return null;
+}
+export const autoNf = (raw, look = null, d = 0) => (isFormula(raw) ? nfOf(parseFormula(raw), look, d) : null);
+// look para autoNf: formato de fecha de la celda (propio, de su fórmula o de la fecha escrita «dd/mm/aaaa»), o null
+export function dateLook(cells, styles) {
+  const look = (r, c, d) => {
+    const k = ref(r, c); const nf = styles && styles[k] && styles[k].nf;
+    if (nf) return isDateNf(nf) ? nf : null;
+    const raw = cells[k];
+    if (!raw) return null;
+    if (isFormula(raw)) return autoNf(raw, look, d);
+    const t = toDate(raw);
+    return t ? t.nf : null;
+  };
+  return look;
 }
 
 // Resultado como texto «lógico» (el que usan el Reporte, la Ficha y el CSV): número con punto, sin formato
@@ -502,7 +846,7 @@ export function translateFormula(text, to) {
   try { tokens = tokenize(to === 'en' ? text.slice(1) : text.replace(/^=/, ''), from); parseTokens(tokens); } catch { return null; }
   let ok = true;
   const out = rebuild(tokens, (t) => {
-    if (t.type === 'fn') { const f = lookupFn(t.text); if (!f) { ok = false; return null; } return to === 'en' ? f.en : f.es; }
+    if (t.type === 'fn') { const f = lookupFn(t.text); if (!f) { ok = false; return null; } return to === 'en' ? (f.x ? `_xlfn.${f.en}` : f.en) : f.es; }
     if (t.type === 'sheet' || t.type === 'name') { ok = false; return null; }
     if (t.type === 'sep') return to === 'en' ? ',' : ';';
     if (t.type === 'num') return to === 'en' ? t.text.replace(',', '.') : t.text.replace('.', ',');
