@@ -32,3 +32,4 @@ Planillas tipo Excel pensadas primero para el celular: web + Android (Capacitor,
 | v0.0.22 | Más fórmulas: SUMAR.SI, CONTAR.SI, PROMEDIO.SI (y .CONJUNTO), BUSCARV, BUSCARX, COINCIDIR, INDICE, fechas, CONCAT, UNIRCADENAS |
 | v0.0.23 | Tocar celdas para armar la fórmula, cuadradito para rellenar con series, Rellenar hacia abajo / a la derecha y cortar/pegar que corre las referencias |
 | v0.0.24 | Bordes, fuente y tamaño de letra editables; tipo de cada campo en la Ficha (número, fecha con calendario, Sí/No, lista de opciones), con el .xlsx como validación de datos |
+| v0.0.25 | Combinar y separar celdas (Más… o Ctrl+M; también con el .xlsx) y ordenar las filas por una columna (A → Z / Z → A) |
