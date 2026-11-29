@@ -43,6 +43,7 @@ import { colName, parseRef, ref, isNum } from './refs.js';
 import { makeCalc, isFormula, displayValue, valueText, shiftRefs, offsetRefs, FUNCS, FErr } from './formulas.js';
 import { formatRaw, formatNumber } from './formato.js';
 import { takeBase, diff as histDiff, advance as histAdvance, apply as histApply, autoLabel, makeHistory } from './historial.js';
+import { initPwa, canOfferInstall, installApp } from './pwa.js';
 import { initCuenta, cuentaUser, nubeInfo, nubeAdopt, nubeIsAccount, nubeMod, openAccount } from './cuenta-ui.js';
 import { importAny, ImportError, toXlsx, toCsv, safeName, toNumber, toDate } from './transfer.js';
 import {
@@ -2624,7 +2625,7 @@ function hideFiles() { $('files').hidden = true; }
 $('btn-files').addEventListener('click', showFiles);
 $('file-title').addEventListener('click', showFiles);
 $('files-close').addEventListener('click', hideFiles);
-$('files-new').addEventListener('click', async () => {
+async function newSheetAsk() {
   const files = await listFiles();
   const name = await ask({ title: 'Planilla nueva', text: 'Nombre:', input: nextName(files), ok: 'Crear' });
   if (name == null) return;
@@ -2632,7 +2633,8 @@ $('files-new').addEventListener('click', async () => {
   await addFile(f);
   hideFiles();
   await openFile(f);
-});
+}
+$('files-new').addEventListener('click', newSheetAsk);
 $('file-list').addEventListener('click', async (e) => {
   const li = e.target.closest('.file-item');
   if (!li) return;
@@ -2805,9 +2807,78 @@ $('btn-file-menu').addEventListener('click', () => {
     '-',
     { label: 'Importar .xlsx o .csv…', fn: pickImport },
     { label: 'Mis planillas', fn: showFiles },
+    ...(canOfferInstall() || hasKeyboard() ? ['-'] : []),
+    ...(canOfferInstall() ? [{ label: 'Instalar como app…', fn: () => installApp({ openDialog, esc }) }] : []),
+    ...(hasKeyboard() ? [{ label: 'Atajos de teclado (Ctrl+/)', fn: showKeys }] : []),
   ]);
 });
 $('files-import').addEventListener('click', pickImport);
+
+// ---------- Teclado de PC (paso 11, v0.0.21: Windows como PWA) ----------
+// Lo de la Grilla (flechas, F2, Ctrl+C/V, Ctrl+B…) está en el keydown de la grilla; Ctrl+Z/Y, más arriba.
+const hasKeyboard = () => { if (!isNative) return true; try { return matchMedia('(any-pointer: fine)').matches; } catch { return false; } };
+const KEYS = [
+  ['General', [
+    ['Ctrl+Z · Ctrl+Y', 'Deshacer · Rehacer'],
+    ['Ctrl+S', 'Guardar ya (igual se guarda sola)'],
+    ['Ctrl+Mayús+S', 'Exportar a Excel (.xlsx)'],
+    ['Ctrl+O', 'Importar .xlsx o .csv'],
+    ['Alt+1 · 2 · 3', 'Reporte · Ficha · Grilla'],
+    ['Ctrl+rueda del mouse', 'Zoom (Grilla y Reporte)'],
+    ['Esc', 'Cerrar el menú, la ventana o Mis planillas'],
+    ['Ctrl+/ · F1', 'Esta lista'],
+  ]],
+  ['Grilla', [
+    ['Flechas · Tab', 'Moverse (con Mayús: elegir un rango)'],
+    ['Enter · F2', 'Escribir en la celda (Esc: cancelar)'],
+    ['Supr', 'Borrar el contenido'],
+    ['Ctrl+A', 'Elegir todo'],
+    ['Ctrl+C · X · V', 'Copiar · Cortar · Pegar (también con Excel)'],
+    ['Ctrl+B · I · U', 'Negrita · Cursiva · Subrayado'],
+    ['Ctrl+Mayús+L · E · R', 'Alinear a la izquierda · centro · derecha'],
+    ['Tecla de menú · clic derecho', 'Menú de la celda'],
+  ]],
+  ['Reporte y Ficha', [
+    ['Ctrl+F', 'Buscar en el Reporte'],
+    ['AvPág · RePág', 'Registro siguiente · anterior (Ficha)'],
+  ]],
+];
+function showKeys() {
+  openDialog('Atajos de teclado', KEYS.map(([t, rows]) => `<h3 class="keys-h">${esc(t)}</h3><table class="keys">${rows.map(([k, d]) => `<tr><td><kbd>${esc(k)}</kbd></td><td>${esc(d)}</td></tr>`).join('')}</table>`).join(''));
+}
+document.addEventListener('keydown', (e) => {
+  const k = (e.key || '').toLowerCase();
+  const dialogOpen = !$('dialog').hidden; const menuOpen = !$('menu').hidden;
+  if (e.key === 'Escape') {
+    if (e.defaultPrevented) return; // ya lo usó un campo (por ejemplo, cancelar la edición de la celda)
+    if (menuOpen) { e.preventDefault(); closeMenu(); } else if (dialogOpen) { e.preventDefault(); closeDialog(); } else if (!cfg.hidden) { e.preventDefault(); closeConfig(); } else if (filesOpen()) { e.preventDefault(); hideFiles(); }
+    return;
+  }
+  if (!sheet || dialogOpen || menuOpen) return;
+  const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
+  if ((mod && (k === '/' || e.code === 'Slash' || e.code === 'NumpadDivide')) || (e.key === 'F1' && !mod && !e.altKey)) { e.preventDefault(); showKeys(); return; }
+  if (mod && k === 's') {
+    e.preventDefault();
+    if (e.shiftKey) { exportFile(sheet, 'xlsx'); return; }
+    commit(); flushNow().then(() => snack('Guardado (Planillas guarda sola cada cambio; Ctrl+Mayús+S exporta a Excel)'));
+    return;
+  }
+  if (mod && !e.shiftKey && k === 'o') { e.preventDefault(); pickImport(); return; }
+  if (filesOpen()) return;
+  if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && /^Digit[123]$/.test(e.code)) {
+    e.preventDefault(); setView(['reporte', 'ficha', 'tabla'][+e.code.slice(5) - 1]); return;
+  }
+  if (mod && !e.shiftKey && k === 'f' && view === 'reporte') {
+    const q = $('rep-q');
+    if (q && !$('rep-herr').hidden && !q.hidden) { e.preventDefault(); q.focus(); q.select(); }
+    return;
+  }
+  if (view === 'ficha' && !mod && !e.altKey && (e.key === 'PageDown' || e.key === 'PageUp')) {
+    const b = $(e.key === 'PageDown' ? 'f-next' : 'f-prev');
+    e.preventDefault();
+    if (!b.disabled) b.click();
+  }
+});
 
 // Primer arranque de la v0.0.3: el borrador único de la v0.0.1/v0.0.2 pasa a ser el primer archivo
 async function firstFile() {
@@ -2918,7 +2989,7 @@ function showVersion() {
   const r = release;
   const dev = deviceInfo();
   openDialog(`Planillas v${APP_VERSION}`, `
-    <p>${isNative ? 'App Android' : 'Versión web'} · prueba de concepto (Etapa 2c-2)</p>
+    <p>${isNative ? 'App Android' : document.documentElement.classList.contains('pwa') ? 'App instalada (web)' : 'Versión web'} · prueba de concepto (paso 11)</p>
     <p>Fecha de la versión: ${r && r.tag === `v${APP_VERSION}` ? esc(formatDate(r.fileDate)) : 'sin datos'}</p>
     ${r && isNewer(r.tag) ? `<p><b>Hay una versión nueva: ${esc(r.tag)}</b></p>` : ''}
     ${dev ? `<p>Equipo: ${esc(dev)}</p>` : ''}
@@ -3425,7 +3496,16 @@ function drawRequests() {
   wireReqRows(body, requestsNow.slice(), drawRequests);
 }
 
-start();
+const appReady = start();
+initPwa({
+  snack,
+  // Atajos del ícono de la app instalada (v0.0.21)
+  onAction: (a) => appReady.then(() => {
+    if (!$('dialog').hidden) return;
+    closeMenu();
+    if (a === 'nueva') newSheetAsk(); else if (a === 'planillas') showFiles();
+  }),
+});
 initCuenta({ $, esc, openDialog, closeDialog, snack, hideSnack, nube: nubeHooks });
 checkUpdate();
 if (!isNative && 'serviceWorker' in navigator && location.protocol === 'https:') {

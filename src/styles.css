@@ -514,3 +514,32 @@ body.ro .formula { background: #F4F4F4; }
 .fm-o small { color: var(--texto-2); font-size: 12px; min-height: 1em; }
 .fm-o.on { background: var(--verde-claro); border-color: var(--verde); color: var(--verde); font-weight: 600; }
 .fm-o:active, .fm-sw .sw:active { background-color: var(--verde-medio); }
+
+/* Atajos de teclado (paso 11, v0.0.21) */
+.keys-h { margin: 12px 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--verde); }
+.keys { width: 100%; border-collapse: collapse; font-size: 13px; }
+.keys td { padding: 4px 0; border-bottom: 1px solid var(--linea); vertical-align: top; }
+.keys td:first-child { padding-right: 10px; white-space: nowrap; }
+.keys kbd { font: 12px/1.6 ui-monospace, Consolas, monospace; background: var(--encab); border: 1px solid var(--encab-borde); border-radius: 4px; padding: 0 5px; }
+
+/* PC con mouse: se marca lo que está debajo del puntero */
+@media (hover: hover) and (pointer: fine) {
+  .menu-item:hover:not(:disabled) { background: var(--encab); }
+  .file-open:hover { background: var(--encab); }
+  .tool:hover:not(:disabled) { border-color: var(--verde); }
+  .text-btn:hover { text-decoration: underline; }
+}
+
+/* Ventana ancha (PC, Windows como PWA, tablets apaisadas): lo que es un formulario o una lista no se estira de punta a
+   punta; la Grilla y el Reporte siguen ocupando todo el ancho */
+@media (min-width: 900px) {
+  .ficha { padding-left: max(14px, calc((100% - 760px) / 2)); padding-right: max(14px, calc((100% - 760px) / 2)); }
+  .file-list, .files-note { width: 100%; max-width: 820px; margin-left: auto; margin-right: auto; }
+  .file-list { border-left: 1px solid var(--linea); border-right: 1px solid var(--linea); }
+  #grid-bar { justify-content: center; }
+  #grid-bar .tool { flex: 0 0 auto; min-width: 110px; }
+  .ficha-bar { justify-content: center; }
+  .ficha-bar .f-pos { flex: 0 0 auto; min-width: 200px; }
+  .dialog { max-width: 480px; }
+  .file-title { max-width: 40vw; }
+}
