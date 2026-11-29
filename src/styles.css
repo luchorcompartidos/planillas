@@ -102,6 +102,9 @@ button.fx:active { background: var(--verde-claro); color: var(--verde); }
 .grid td.mgh { display: none; }
 /* Dibujar solo lo visible (v0.0.29): filas espaciadoras con el alto de las que no se dibujan */
 .grid td.vsp { width: auto; min-width: 0; max-width: none; padding: 0; border: 0; background: transparent; }
+/* (v0.0.30) y celdas espaciadoras a los costados con el ancho de las columnas que no se dibujan (ancho en línea) */
+.grid td.vsc, .grid th.vsc { padding: 0; border: 0; }
+.grid td.vsc { background: transparent; }
 .grid thead th {
   position: -webkit-sticky; position: sticky; top: 0; z-index: 5;
   background: var(--encab); color: var(--texto-2); font-weight: 500; text-align: center;
@@ -298,7 +301,7 @@ body.resizing.rz-fila, body.resizing.rz-fila * { cursor: row-resize !important; 
   --r-barra: #F3F3F3; --r-acento: #1E7B4F; --r-toque: #D6EEDF;
 }
 /* Zoom del Reporte (v0.0.15): la letra de la tabla es 14px × --zr y todo lo de adentro va en em */
-.rep-scroll { flex: 1; min-height: 0; overflow: auto; -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y; }
+.rep-scroll { flex: 1; min-height: 0; overflow: auto; -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y; overflow-anchor: none; } /* v0.0.30: ancla propia al volver a dibujar */
 .rep { border-collapse: separate; border-spacing: 0; font-size: calc(14px * var(--zr, 1)); min-width: 100%; }
 .rep th, .rep td { padding: .643em .857em; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--r-linea); }
 .rep th > div, .rep td > div { max-width: 17.15em; overflow: hidden; text-overflow: ellipsis; }
@@ -317,6 +320,9 @@ body.resizing.rz-fila, body.resizing.rz-fila * { cursor: row-resize !important; 
 .rep tbody tr { cursor: pointer; }
 .rep tbody td { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; } /* mantener apretado = editar (1e-1) */
 .rep tbody tr:active td { background: var(--r-toque); }
+/* Dibujar solo lo visible (v0.0.30): filas espaciadoras con el alto de las que no se dibujan */
+.rep tbody tr.vsp, .rep tbody tr.vsp:active { cursor: default; }
+.rep tbody tr.vsp td, .rep tbody tr.vsp:active td { padding: 0; border: 0; background: transparent; }
 .rep-empty { margin: 0; padding: 20px 16px; color: var(--r-fg2); line-height: 1.45; font-size: 14px; }
 .rep-bar {
   display: flex; align-items: center; gap: 10px; padding: 8px 12px; padding-bottom: max(8px, env(safe-area-inset-bottom));

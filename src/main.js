@@ -481,20 +481,11 @@ function render() {
     const x = (lr && lr.r) || (rt && rt.l); if (x) nb.r = x;
     return nb.t || nb.l || nb.b || nb.r ? nb : null;
   };
-  let h = '<thead><tr><th class="corner"></th>';
-  for (let c = 0; c < sheet.cols; c++) {
-    const w = colW[c] != null ? colPx(colW[c]) : 0;
-    wCss[c] = w ? `width:${zc(w)};min-width:${zc(w)};max-width:${zc(w)};` : '';
-    h += `<th data-c="${c}"${w ? ` style="${wCss[c]}"` : ''}>${colName(c)}<span class="rz rz-c" data-rzc="${c}" aria-hidden="true"></span></th>`;
-  }
-  h += '</tr></thead><tbody>';
   // Dibujar solo lo visible (v0.0.29): con muchas filas, las inmovilizadas + una ventana alrededor de lo que se ve, y
   // un espaciador arriba y otro abajo con el alto de las que faltan (así la barra de desplazamiento es la de siempre)
   const F = frzOf();
-  const nCols = sheet.cols + 1;
-  const spacer = (px) => (px > 0 ? `<tr class="vsp" aria-hidden="true"><td class="vsp" colspan="${nCols}" style="height:${px}px"></td></tr>` : '');
   const parts = [];
-  const anchor = vAnchor();
+  const anchor = vAnchor(); const cAnchorAt = cAnchor();
   vSync();
   if (sheet.rows >= VIRT_MIN) {
     const T = vWantTop != null ? vWantTop : wrap.scrollTop;
@@ -502,6 +493,29 @@ function render() {
     vw = { f: F.r, a: W.a, b: W.b, n: sheet.rows };
     parts.push([0, F.r], [W.a, W.b]);
   } else { vw = null; parts.push([0, sheet.rows]); }
+  // Lo mismo con las columnas (v0.0.30): las inmovilizadas + una ventana, y una celda espaciadora a cada lado por fila
+  const cparts = [];
+  if (sheet.cols >= CVIRT_MIN) {
+    const L = cWantLeft != null ? cWantLeft : wrap.scrollLeft;
+    const W = cWindow(F, L, wrap.clientWidth || window.innerWidth, parts);
+    cw = { f: F.c, a: W.a, b: W.b, n: sheet.cols };
+    cparts.push([0, F.c], [W.a, W.b]);
+  } else { cw = null; cparts.push([0, sheet.cols]); }
+  const lpx = cw ? cSum(F.c, cw.a) : 0; const rpx = cw ? cSum(cw.b, sheet.cols) : 0;
+  const cspc = (tag, px) => (px > 0 ? `<${tag} class="vsc" aria-hidden="true" style="width:${px}px;min-width:${px}px;max-width:${px}px"></${tag}>` : '');
+  const nCols = 1 + (cw ? F.c + (cw.b - cw.a) + (lpx > 0) + (rpx > 0) : sheet.cols);
+  const spacer = (px) => (px > 0 ? `<tr class="vsp" aria-hidden="true"><td class="vsp" colspan="${nCols}" style="height:${px}px"></td></tr>` : '');
+  let h = '<thead><tr><th class="corner"></th>';
+  for (let qi = 0; qi < cparts.length; qi++) {
+    if (cw && qi === 1) h += cspc('th', lpx);
+    for (let c = cparts[qi][0]; c < cparts[qi][1]; c++) {
+      const w = colW[c] != null ? colPx(colW[c]) : 0;
+      wCss[c] = w ? `width:${zc(w)};min-width:${zc(w)};max-width:${zc(w)};` : '';
+      h += `<th data-c="${c}"${w ? ` style="${wCss[c]}"` : ''}>${colName(c)}<span class="rz rz-c" data-rzc="${c}" aria-hidden="true"></span></th>`;
+    }
+    if (cw && qi === 1) h += cspc('th', rpx);
+  }
+  h += '</tr></thead><tbody>';
   for (let pi = 0; pi < parts.length; pi++) {
    const [p0, p1] = parts[pi];
    if (vw && pi === 1) h += spacer(vSum(F.r, p0));
@@ -509,7 +523,9 @@ function render() {
     const hp = rowH[r] != null ? rowPx(rowH[r]) : 0;
     const hCss = hp ? `height:${zc(hp)};max-height:${zc(hp)};` : '';
     h += `<tr><th data-r="${r}"${hp ? ` style="${hCss}"` : ''}>${r + 1}<span class="rz rz-r" data-rzr="${r}" aria-hidden="true"></span></th>`;
-    for (let c = 0; c < sheet.cols; c++) {
+    for (let qi = 0; qi < cparts.length; qi++) {
+     if (cw && qi === 1) h += cspc('td', lpx);
+     for (let c = cparts[qi][0]; c < cparts[qi][1]; c++) {
       const k = ref(r, c);
       if (mgHid.size && mgHid.has(k)) { h += `<td data-r="${r}" data-c="${c}" class="mgh"></td>`; continue; }
       const M = mgTop.size ? mgTop.get(k) : null;
@@ -526,14 +542,17 @@ function render() {
         cls = `${cls} mg`.trim();
       } else css = wCss[c] + hCss + cellCss(styles[k], !!hp || wrapRows.has(r), anyBd ? edges(r, c) : undefined);
       h += `<td data-r="${r}" data-c="${c}"${span}${cls ? ` class="${cls}"` : ''}${css ? ` style="${css}"` : ''}>${esc(v)}</td>`;
+     }
+     if (cw && qi === 1) h += cspc('td', rpx);
     }
     h += '</tr>';
    }
    if (vw && pi === 1) h += spacer(vSum(p1, sheet.rows));
   }
   grid.innerHTML = h + '</tbody>';
-  vMeasure(wrapRows);
+  vMeasure(wrapRows); cMeasure();
   if (vWantTop != null) { wrap.scrollTop = vWantTop; vWantTop = null; } else vRestore(anchor);
+  if (cWantLeft != null) { wrap.scrollLeft = cWantLeft; cWantLeft = null; } else cRestore(cAnchorAt);
   applyFreezeAll();
   paintSelection();
 }
@@ -554,8 +573,8 @@ const vDrawn = (r) => !vw || r < vw.f || (r >= vw.a && r < vw.b);
 // Otra planilla u otra hoja: altos de cero; otro zoom: los guardados se escalan
 function vSync() {
   const k = sheet ? `${sheet.id}|${sheet.ha || ''}` : '';
-  if (k !== vKey) { vH.clear(); vDef = 0; vKey = k; vZg = zg; }
-  if (vZg !== zg) { const f = zg / vZg; for (const [r, x] of vH) vH.set(r, x * f); vDef *= f; vZg = zg; }
+  if (k !== vKey) { vH.clear(); vDef = 0; vKey = k; vZg = zg; cW.clear(); cDef = 0; cExtra = -1; }
+  if (vZg !== zg) { const f = zg / vZg; for (const [r, x] of vH) vH.set(r, x * f); vDef *= f; vZg = zg; cW.clear(); cDef = 0; cExtra = -1; }
 }
 function vEst(r) {
   const x = vH.get(r);
@@ -612,7 +631,7 @@ function vMeasure(wrapRows) {
 }
 // La primera fila que se ve (no inmovilizada) y dónde estaba, para dejarla quieta al volver a dibujar
 function vAnchor() {
-  if (!vw || !vRowEls || !sheet || `${sheet.id}|${sheet.ha || ''}` !== vKey) return null;
+  if (!vw || !vRowEls || !sheet || `${sheet.id}|${sheet.ha || ''}` !== vKey || !grid.tBodies[0]) return null;
   const T = wrap.scrollTop;
   for (const [r, tr] of vRowEls) {
     if (r < vw.f) continue;
@@ -627,23 +646,125 @@ function vRestore(an) {
 }
 // Al desplazar: ¿lo que se ve se acerca al borde de lo dibujado?
 function vCheck() {
-  if (!vw || !sheet || view !== 'tabla' || sheet.rows !== vw.n) return;
-  const V = wrap.clientHeight; if (!V) return;
-  const vis = vVisible(wrap.scrollTop, V);
-  const a = Math.max(vis.a, vw.f); const b = Math.max(vis.b, a + 1);
-  const lo = vw.a > vw.f ? vw.a + VEDGE : vw.a; const hi = vw.b < vw.n ? vw.b - VEDGE : vw.b;
-  if (a < lo || b > hi) {
+  if ((!vw && !cw) || !sheet || view !== 'tabla') return;
+  let need = false;
+  const V = wrap.clientHeight; const Wd = wrap.clientWidth;
+  if (vw && V && sheet.rows === vw.n) {
+    const vis = vVisible(wrap.scrollTop, V);
+    const a = Math.max(vis.a, vw.f); const b = Math.max(vis.b, a + 1);
+    const lo = vw.a > vw.f ? vw.a + VEDGE : vw.a; const hi = vw.b < vw.n ? vw.b - VEDGE : vw.b;
+    if (a < lo || b > hi) need = true;
+  }
+  if (cw && Wd && sheet.cols === cw.n) {
+    const vis = cVisible(wrap.scrollLeft, Wd);
+    const a = Math.max(vis.a, cw.f); const b = Math.max(vis.b, a + 1);
+    const lo = cw.a > cw.f ? cw.a + CEDGE : cw.a; const hi = cw.b < cw.n ? cw.b - CEDGE : cw.b;
+    if (a < lo || b > hi) need = true;
+  }
+  if (need) {
     render();
     if (editing && !cellEd.hidden) placeEditor();
   }
 }
 let vRaf = 0;
-wrap.addEventListener('scroll', () => { if (vw && !vRaf) vRaf = requestAnimationFrame(() => { vRaf = 0; vCheck(); }); }, { passive: true });
-// Lleva la fila r (que no está dibujada) a la mitad de la pantalla y la dibuja
-function vBring(r) {
-  const top = vHeadH() + vSum(0, r);
-  vWantTop = Math.max(0, Math.round(top - (wrap.clientHeight - vEst(r)) / 2));
+wrap.addEventListener('scroll', () => { if ((vw || cw) && !vRaf) vRaf = requestAnimationFrame(() => { vRaf = 0; vCheck(); }); }, { passive: true });
+// Lleva la fila r y/o la columna c (que no están dibujadas) a la mitad de la pantalla y las dibuja
+function vBring(r, c) {
+  if (vw && r != null && !vDrawn(r)) {
+    const top = vHeadH() + vSum(0, r);
+    vWantTop = Math.max(0, Math.round(top - (wrap.clientHeight - vEst(r)) / 2));
+  }
+  if (cw && c != null && !cDrawn(c)) {
+    const left = cNumW() + cSum(0, c);
+    cWantLeft = Math.max(0, Math.round(left - (wrap.clientWidth - cEst(c)) / 2));
+  }
   render();
+}
+
+// ---------- Dibujar solo las columnas visibles (paso 9 / 3c-3c-2, v0.0.30) ----------
+// Desde CVIRT_MIN columnas, render() dibuja las columnas inmovilizadas y una ventana de columnas alrededor de lo que se
+// ve (CBUF de más a cada lado); en cada fila (y en el encabezado) una celda espaciadora (.vsc, sin data-c) a la izquierda
+// y otra a la derecha ocupan el ancho de las que faltan. Cada fila sigue teniendo una celda por columna dibujada
+// (las tapadas por una combinada siguen escondidas), así que la celda de la columna c es la número colIdx(c) de la fila.
+// Los anchos dibujados se miden y se guardan (cW, junto con el ancho propio de ese momento); los demás se estiman.
+// Las combinadas que tocan la ventana en las filas dibujadas entran enteras. Con menos columnas, todo como antes.
+const CVIRT_MIN = 30; const CBUF = 8; const CEDGE = 2;
+let cw = null; // { f: columnas inmovilizadas, a, b: ventana [a, b), n: columnas } o null = todas dibujadas
+const cW = new Map(); let cDef = 0; let cExtra = -1; // medido: columna → [ancho, colW de ese momento]
+let cWantLeft = null;
+function colIdx(c) {
+  if (!cw || c < cw.f) return c + 1;
+  if (c >= cw.a && c < cw.b) return 1 + cw.f + (cw.a > cw.f ? 1 : 0) + (c - cw.a);
+  return -1;
+}
+const cDrawn = (c) => !cw || c < cw.f || (c >= cw.a && c < cw.b);
+const headCell = (c) => { const i = colIdx(c); return i < 0 ? null : grid.tHead?.rows[0]?.cells[i] || null; };
+const cExtraNow = () => (cExtra >= 0 ? cExtra : 0); // lo que mide de más cada celda (con border-box, nada)
+function cEst(c) {
+  const w = sheet.colW ? sheet.colW[c] : undefined;
+  const m = cW.get(c);
+  if (m && m[1] === w) return m[0];
+  return w != null ? colPx(w) * zg + cExtraNow() : cDef || DEF_W * zg + cExtraNow();
+}
+function cSum(a, b) { let s = 0; for (let c = a; c < b; c++) s += cEst(c); return s; }
+const cNumW = () => grid.tHead?.rows[0]?.cells[0]?.getBoundingClientRect().width || 44 * zg;
+// Columnas que se ven entre L y L + W (en px del contenido de la grilla), sin las de más
+function cVisible(L, W) {
+  const n = sheet.cols;
+  let x = cNumW(); let c = 0;
+  for (; c < n - 1 && x + cEst(c) <= L; c++) x += cEst(c);
+  const a = c;
+  for (; c < n && x < L + W; c++) x += cEst(c);
+  return { a, b: Math.max(a + 1, c) };
+}
+// rparts: los tramos de filas que se dibujan (las combinadas de otras filas no cuentan)
+function cWindow(F, L, W, rparts) {
+  const n = sheet.cols; const vis = cVisible(L, W);
+  let a = Math.max(F.c, vis.a - CBUF); let b = Math.min(n, vis.b + CBUF);
+  if (b <= a) { a = Math.max(F.c, Math.min(a, n - 1)); b = Math.min(n, a + 1); }
+  const list = mergesOf().filter((M) => rparts.some(([p0, p1]) => M.r1 < p1 && M.r2 >= p0));
+  for (let grew = true; grew && list.length;) {
+    grew = false;
+    for (const M of list) {
+      if (M.c1 < F.c && M.c2 >= F.c && a > F.c) { a = F.c; grew = true; }
+      if (M.c1 < b && M.c2 >= a) {
+        if (M.c1 < a) { a = Math.max(F.c, M.c1); grew = true; }
+        if (M.c2 + 1 > b) { b = Math.min(n, M.c2 + 1); grew = true; }
+      }
+    }
+  }
+  return { a, b };
+}
+// Después de dibujar: cuánto mide cada columna dibujada (y el relleno de las celdas, para estimar las demás)
+function cMeasure() {
+  if (!cw) return;
+  const head = grid.tHead && grid.tHead.rows[0]; if (!head) return;
+  for (let c = 0; c < sheet.cols; c++) {
+    if (!cDrawn(c)) continue;
+    const th = headCell(c); const x = th ? th.getBoundingClientRect().width : 0;
+    if (!x) return; // grilla escondida (otra vista): no se mide
+    const w = sheet.colW ? sheet.colW[c] : undefined;
+    cW.set(c, [x, w]);
+    if (w == null) { cDef = x; cExtra = Math.max(0, x - DEF_W * zg); }
+  }
+}
+// Posición de la columna c (dibujada) en px del contenido de la grilla
+const cX = (c) => { const th = headCell(c); return th ? th.getBoundingClientRect().left - grid.getBoundingClientRect().left : cNumW() + cSum(0, c); };
+// La primera columna que se ve (no inmovilizada) y dónde estaba, para dejarla quieta al volver a dibujar
+function cAnchor() {
+  if (!cw || !sheet || `${sheet.id}|${sheet.ha || ''}` !== vKey || !grid.tHead) return null;
+  const L = wrap.scrollLeft;
+  for (let c = cw.a; c < cw.b; c++) {
+    const th = headCell(c); if (!th) return null;
+    const x = cX(c);
+    if (x + th.getBoundingClientRect().width > L) return { c, d: x - L };
+  }
+  return null;
+}
+function cRestore(an) {
+  if (!an || !cw || !cDrawn(an.c)) return;
+  const t = cX(an.c) - an.d;
+  if (Math.abs(t - wrap.scrollLeft) >= 1) wrap.scrollLeft = t;
 }
 
 // ---------- Inmovilizar filas y columnas (v0.0.15) ----------
@@ -664,7 +785,7 @@ function frozenSize(F = frzOf()) {
   if (!body || !head) return { h: 0, w: 0 };
   let h = 0; let w = 0;
   for (let r = 0; r < F.r && r < sheet.rows; r++) { const tr = rowEl(r); h += tr ? tr.offsetHeight : vEst(r); }
-  for (let c = 0; c < F.c && c + 1 < head.cells.length; c++) w += head.cells[c + 1].offsetWidth;
+  for (let c = 0; c < F.c && c < sheet.cols; c++) { const th = headCell(c); w += th ? th.offsetWidth : cEst(c); }
   return { h, w };
 }
 function applyFreeze() {
@@ -673,7 +794,7 @@ function applyFreeze() {
   const body = grid.tBodies[0]; const head = grid.tHead && grid.tHead.rows[0];
   if ((!F.r && !F.c) || !body || !head) { fzStyle.textContent = ''; return; }
   // Con ventana (v0.0.29), las inmovilizadas tienen que ser las primeras filas dibujadas
-  if (vw && vw.f !== F.r) { render(); return; }
+  if ((vw && vw.f !== F.r) || (cw && cw.f !== F.c)) { render(); return; }
   const LINE = '2px solid #7E9C8A';
   let css = '';
   let left = head.cells[0].offsetWidth;
@@ -726,7 +847,7 @@ function frzText({ r, c }) {
   if (c) t.push(c === 1 ? 'columna A' : `columnas A a ${colName(c - 1)}`);
   return t.join(' y ');
 }
-const cellEl = (r, c) => rowEl(r)?.cells[c + 1] || null;
+const cellEl = (r, c) => { const i = colIdx(c); return i < 0 ? null : rowEl(r)?.cells[i] || null; };
 
 function paintCell(r, c) {
   const td = cellEl(r, c);
@@ -931,13 +1052,13 @@ function paintSelection() {
       const tr = rowEl(r);
       if (!tr) continue;
       tr.cells[0]?.classList.add('on-r');
-      for (let c = R.c1; c <= R.c2; c++) tr.cells[c + 1]?.classList.add('rng');
+      for (let c = R.c1; c <= R.c2; c++) { const i = colIdx(c); if (i >= 0) tr.cells[i]?.classList.add('rng'); }
     }
-    for (let c = R.c1; c <= R.c2; c++) head?.cells[c + 1]?.classList.add('on-r');
+    for (let c = R.c1; c <= R.c2; c++) headCell(c)?.classList.add('on-r');
   }
   const td = cellEl(sel.r, sel.c);
   if (td) { td.classList.add('sel'); td.classList.toggle('editing', editing); }
-  head?.cells[sel.c + 1]?.classList.add('on');
+  headCell(sel.c)?.classList.add('on');
   rowEl(sel.r)?.cells[0]?.classList.add('on');
   if (document.activeElement !== nameBox) nameBox.value = isRange() ? rectName(R) : ref(sel.r, sel.c);
   if (!editing) formula.value = getCell(sel.r, sel.c);
@@ -947,16 +1068,15 @@ function paintSelection() {
 // Lleva una celda (por defecto la activa) a la vista, sin que la tapen los encabezados fijos
 function scrollToSel(t = sel) {
   let td = cellEl(t.r, t.c);
-  if (!td && vw && t.r < sheet.rows && !vDrawn(t.r)) { vBring(t.r); td = cellEl(t.r, t.c); } // v0.0.29: fila sin dibujar
+  // Fila (v0.0.29) o columna (v0.0.30) sin dibujar
+  if (!td && t.r < sheet.rows && t.c < sheet.cols && ((vw && !vDrawn(t.r)) || (cw && !cDrawn(t.c)))) { vBring(t.r, t.c); td = cellEl(t.r, t.c); }
   if (!td) return;
   // Lo inmovilizado (v0.0.15) siempre se ve: no hace falta desplazar en ese sentido, y tapa lo de abajo/derecha
   const F = frzOf(); const fz = frozenSize(F);
   const headH = grid.tHead.offsetHeight + fz.h;
   const numW = grid.tHead.rows[0].cells[0].offsetWidth + fz.w;
   const tr = td.parentElement;
-  const hc = grid.tHead.rows[0].cells;
-  const top = tr.offsetTop; let left = hc[0].offsetWidth; // tr y el encabezado no se corren con lo fijo
-  for (let c = 0; c < t.c; c++) left += hc[c + 1].offsetWidth;
+  const top = tr.offsetTop; const left = cX(t.c); // tr y el encabezado no se corren con lo fijo
   if (t.r >= F.r) {
     if (top - headH < wrap.scrollTop) wrap.scrollTop = top - headH;
     else if (top + tr.offsetHeight > wrap.scrollTop + wrap.clientHeight) wrap.scrollTop = top + tr.offsetHeight - wrap.clientHeight;
@@ -1100,7 +1220,7 @@ grid.addEventListener('contextmenu', (e) => {
   if (!cell) return;
   e.preventDefault();
   if (pt || drag || rz || e.target.closest('.rz')) return; // arrastrando (o armando una fórmula): no hay menú
-  if (cell.classList.contains('corner')) return;
+  if (cell.classList.contains('corner') || cell.classList.contains('vsc')) return;
   menuAt = Date.now();
   const isTh = cell.tagName === 'TH';
   const r = cell.dataset.r != null ? +cell.dataset.r : sel.r;
@@ -1355,8 +1475,9 @@ const curRowPx = (r) => (sheet.rowH[r] != null ? rowPx(sheet.rowH[r]) : DEF_H);
 const rangeHas = (obj, a, b) => Object.keys(obj || {}).some((k) => +k >= a && +k <= b);
 function applyColPx(c, px) {
   const set = (el) => { if (el) { el.style.width = `${px}px`; el.style.minWidth = `${px}px`; el.style.maxWidth = `${px}px`; } };
-  set(grid.tHead.rows[0].cells[c + 1]);
-  for (const tr of grid.tBodies[0].rows) { const td = tr.cells[c + 1]; if (td && td.colSpan === 1) set(td); } // la combinada a lo ancho, no
+  const i = colIdx(c); if (i < 0) return;
+  set(grid.tHead.rows[0].cells[i]);
+  for (const tr of grid.tBodies[0].rows) { if (tr.className === 'vsp') continue; const td = tr.cells[i]; if (td && td.colSpan === 1) set(td); } // la combinada a lo ancho, no
 }
 function applyRowPx(r, px) {
   const tr = rowEl(r);
@@ -2175,7 +2296,8 @@ function setZoom(z, cx, cy, { keep = true } = {}) {
   if (k === 'g') { zg = z; wrap.style.setProperty('--zg', z); } else { zr = z; reporte.style.setProperty('--zr', z); }
   const f = z / z0;
   // Con ventana (v0.0.29): se vuelve a dibujar con los altos del zoom nuevo (los espaciadores no siguen a --zg)
-  if (k === 'g' && vw) { vWantTop = Math.max(0, ay * f - cy); render(); }
+  if (k === 'r' && rv) { rWantTop = Math.max(0, ay * f - cy); renderReport(); } // v0.0.30
+  if (k === 'g' && (vw || cw)) { vWantTop = Math.max(0, ay * f - cy); cWantLeft = Math.max(0, ax * f - cx); render(); }
   box.scrollLeft = Math.max(0, ax * f - cx); box.scrollTop = Math.max(0, ay * f - cy);
   if (k === 'g') { applyFreeze(); if (editing && !cellEd.hidden) placeEditor(); placeFill(); } else fixHeadTops();
   paintZoom();
@@ -2650,6 +2772,7 @@ function applyView() {
     tipOnce('planillas-tip-grilla', 'Tocá dos veces una celda para escribir en ella. Mantené apretado y arrastrá para elegir varias.');
   }
   else {
+    rWantTop = repPos ? repPos.top : 0; // v0.0.30: la ventana de filas se arma ya en el lugar al que se vuelve
     renderReport();
     if (reportData().rows.length) tipOnce('planillas-tip-reporte', 'Mantené apretada una celda para cambiar su valor.');
     if (repPos) { repScroll.scrollTop = repPos.top; repScroll.scrollLeft = repPos.left; } else { repScroll.scrollTop = 0; repScroll.scrollLeft = 0; }
@@ -2766,7 +2889,8 @@ function setRepFrz(F) {
     let w = 0; let h = F.e && t.tHead ? t.tHead.offsetHeight : 0;
     for (let i = 0; i < F.c && i < cols.length; i++) { const th = t.querySelector(`thead th[data-c="${cols[i]}"]`); if (th) w += th.offsetWidth; }
     const body = t.tBodies[0];
-    for (let i = 0; i < F.r && body && i < body.rows.length; i++) h += body.rows[i].offsetHeight;
+    if (rv) h += repItemsH(F.r); // v0.0.30: con ventana, las filas de más abajo pueden no estar dibujadas
+    else for (let i = 0; i < F.r && body && i < body.rows.length; i++) h += body.rows[i].offsetHeight;
     if (w > repScroll.clientWidth * 0.75 || h > repScroll.clientHeight * 0.75) {
       snack('No entra en la pantalla: elegí menos filas o columnas (o achicá el zoom)');
       return false;
@@ -2991,6 +3115,8 @@ function applyRepFreeze() {
   const t = $('rep-table');
   const F = sheet ? repFrzOf() : { e: false, r: 0, c: 0 };
   t.classList.toggle('sin-fz-e', !F.e);
+  // Con ventana (v0.0.30), las filas fijas tienen que ser las primeras dibujadas
+  if (rv && renderReport.ctx && rv.f !== Math.min(F.r, rv.n)) { repBody(); return; }
   const cols = renderReport.cols || [];
   const nf = t.dataset.nf | 0; // columnas con data-fi en el dibujo actual
   let css = '';
@@ -3020,7 +3146,7 @@ const REP_MIN = 40; const REP_MAX = 900;
 function applyRepWidths(over = null) {
   if (!rwStyle) { rwStyle = document.createElement('style'); rwStyle.id = 'rw-css'; document.head.appendChild(rwStyle); }
   let css = '';
-  const a = { ...(vget('anchos') || {}) };
+  const a = { ...repAutoW, ...(vget('anchos') || {}) };
   if (over) a[over.c] = over.w;
   for (const [c, w] of Object.entries(a)) {
     css += `.rep [data-c="${+c}"] > div { width: calc(${+w}px * var(--zr, 1)); max-width: calc(${+w}px * var(--zr, 1)); }\n`;
@@ -3166,6 +3292,173 @@ function repCss(st, claro) {
   if (HEX.test(st.fc) && (claro || lum(st.fc) > 0.45)) s += `color:${st.fc};`;
   return s;
 }
+// ---------- Reporte: dibujar solo las filas que se ven (paso 9 / 3c-3c-2, v0.0.30) ----------
+// Desde RVIRT_MIN renglones (filas y títulos de grupo, después de buscar, filtrar, ordenar y plegar), el cuerpo del
+// Reporte tiene las filas fijas, una ventana alrededor de lo que se ve (RBUF de más arriba y abajo) y dos filas
+// espaciadoras (tr.vsp) con el alto del resto. Los altos dibujados se miden y se guardan por renglón (rH); los demás se
+// estiman con el promedio. Al desplazar, cerca del borde de la ventana se vuelve a dibujar solo el cuerpo (repBody),
+// dejando quieto el renglón que se veía arriba. Como la tabla del Reporte toma el ancho de las columnas de su contenido,
+// con ventana el ancho de cada columna se calcula midiendo el texto de todas las filas (repAutoWidths), así no cambia
+// al desplazar. Con menos renglones, todo como antes.
+const RVIRT_MIN = 200; const RBUF = 30; const REDGE = 8;
+let rv = null; // { f: renglones fijos dibujados, a, b: ventana [a, b), n: renglones } o null = todos dibujados
+let rvEls = null; // índice del renglón → <tr>
+const rH = new Map(); let rDef = 0; let rDefG = 0; let rKey = ''; let rZr = 1;
+let rWantTop = null; // desplazamiento que se quiere después de dibujar
+let repAutoW = {}; // ancho calculado de cada columna (px sin el zoom), solo con ventana
+function rSync() {
+  const k = sheet ? `${sheet.id}|${sheet.ha || ''}` : '';
+  if (k !== rKey) { rH.clear(); rDef = 0; rDefG = 0; rKey = k; rZr = zr; }
+  if (rZr !== zr) { const f = zr / rZr; for (const [x, v] of rH) rH.set(x, v * f); rDef *= f; rDefG *= f; rZr = zr; }
+}
+function rEst(it) {
+  const x = rH.get(it.key);
+  if (x != null) return x;
+  const d = rDef || Math.round(37 * (zr || 1));
+  return it.g != null ? rDefG || d : d;
+}
+function rSum(items, a, b) { let s = 0; for (let i = a; i < b; i++) s += rEst(items[i]); return s; }
+const rHeadH = () => { const t = $('rep-table').tHead; return (t && t.offsetHeight) || Math.round(41 * (zr || 1)) * nivelesOf(); };
+function rVisible(items, T, V) {
+  const n = items.length;
+  let y = rHeadH(); let i = 0;
+  for (; i < n - 1 && y + rEst(items[i]) <= T; i++) y += rEst(items[i]);
+  const a = i;
+  for (; i < n && y < T + V; i++) y += rEst(items[i]);
+  return { a, b: Math.max(a + 1, i) };
+}
+// Alto de los primeros n renglones (para ver si entran al inmovilizar)
+function repItemsH(n) {
+  const ctx = renderReport.ctx; if (!ctx) return 0;
+  let h = 0;
+  for (let i = 0; i < n && i < ctx.items.length; i++) { const tr = rvEls && rvEls.get(i); h += tr ? tr.offsetHeight : rEst(ctx.items[i]); }
+  return h;
+}
+function repBodyHtml(ctx) {
+  const { items } = ctx; const n = items.length;
+  if (n < RVIRT_MIN) { rv = null; let h = ''; for (const it of items) h += ctx.html(it); return h; }
+  const Fr = Math.min(repFrzOf().r, n);
+  const T = rWantTop != null ? rWantTop : repScroll.scrollTop;
+  const vis = rVisible(items, T, repScroll.clientHeight || window.innerHeight);
+  let a = Math.max(Fr, vis.a - RBUF); let b = Math.min(n, vis.b + RBUF);
+  if (b <= a) { a = Math.max(Fr, Math.min(a, n - 1)); b = Math.min(n, a + 1); }
+  rv = { f: Fr, a, b, n };
+  const sp = (px) => (px > 0 ? `<tr class="vsp" aria-hidden="true"><td colspan="${ctx.ncols}" style="height:${px}px"></td></tr>` : '');
+  let h = '';
+  for (let i = 0; i < Fr; i++) h += ctx.html(items[i]);
+  h += sp(rSum(items, Fr, a));
+  for (let i = a; i < b; i++) h += ctx.html(items[i]);
+  return h + sp(rSum(items, b, n));
+}
+// Después de dibujar: qué <tr> es cada renglón y cuánto mide
+function rMeasure() {
+  if (!rv) { rvEls = null; return; }
+  const ctx = renderReport.ctx; const body = $('rep-table').tBodies[0];
+  rvEls = new Map();
+  if (!body) return;
+  const idx = [];
+  for (let i = 0; i < rv.f; i++) idx.push(i);
+  for (let i = rv.a; i < rv.b; i++) idx.push(i);
+  let k = 0; let sr = 0; let nr = 0; let sg = 0; let ng = 0;
+  for (const tr of body.rows) {
+    if (tr.classList.contains('vsp')) continue;
+    const i = idx[k++]; if (i == null) break;
+    rvEls.set(i, tr);
+    const x = tr.getBoundingClientRect().height; // con decimales: así los espaciadores no corren lo que se ve
+    if (!x) continue; // reporte escondido (otra vista): no se mide
+    const it = ctx.items[i];
+    rH.set(it.key, x);
+    if (it.g != null) { sg += x; ng++; } else { sr += x; nr++; }
+  }
+  if (nr) rDef = sr / nr;
+  if (ng) rDefG = sg / ng;
+}
+function rAnchor() {
+  if (!rv || !rvEls || !sheet || `${sheet.id}|${sheet.ha || ''}` !== rKey || !renderReport.ctx) return null;
+  const T = repScroll.getBoundingClientRect().top;
+  for (let i = rv.a; i < rv.b; i++) {
+    const tr = rvEls.get(i); if (!tr) continue;
+    const q = tr.getBoundingClientRect();
+    if (q.bottom > T) return { key: renderReport.ctx.items[i].key, d: q.top - T };
+  }
+  return null;
+}
+function rRestore(an) {
+  if (!an || !rv || !rvEls) return;
+  const items = renderReport.ctx.items;
+  for (const [i, tr] of rvEls) {
+    if (i < rv.f || items[i].key !== an.key) continue;
+    const dy = tr.getBoundingClientRect().top - repScroll.getBoundingClientRect().top - an.d;
+    if (Math.abs(dy) >= 0.5) repScroll.scrollTop += dy;
+    return;
+  }
+}
+// Vuelve a dibujar solo el cuerpo (al desplazar o al cambiar las filas fijas)
+function repBody() {
+  const ctx = renderReport.ctx; const body = $('rep-table').tBodies[0];
+  if (!ctx || !body) return;
+  const anchor = rAnchor();
+  rSync();
+  body.innerHTML = repBodyHtml(ctx);
+  rMeasure();
+  if (rWantTop != null) { repScroll.scrollTop = rWantTop; rWantTop = null; } else rRestore(anchor);
+  applyRepFreeze();
+}
+function rCheck() {
+  if (!rv || !sheet || view !== 'reporte' || !renderReport.ctx || renderReport.ctx.items.length !== rv.n) return;
+  const V = repScroll.clientHeight; if (!V) return;
+  const vis = rVisible(renderReport.ctx.items, repScroll.scrollTop, V);
+  const a = Math.max(vis.a, rv.f); const b = Math.max(vis.b, a + 1);
+  const lo = rv.a > rv.f ? rv.a + REDGE : rv.a; const hi = rv.b < rv.n ? rv.b - REDGE : rv.b;
+  if (a < lo || b > hi) repBody();
+}
+let rRaf = 0;
+repScroll.addEventListener('scroll', () => { if (rv && !rRaf) rRaf = requestAnimationFrame(() => { rRaf = 0; rCheck(); }); }, { passive: true });
+// Ancho de cada columna sin «anchos» propio, midiendo el texto de todas las filas que se muestran (y el título), con el
+// mismo tope que el Reporte (17.15em): lo mismo que haría la tabla si estuvieran todas dibujadas
+let rawMeasure = null;
+function repAutoWidths(cols, rows, tags) {
+  rawMeasure = rawMeasure || document.createElement('canvas').getContext('2d');
+  const t = $('rep-table'); const z = zr || 1;
+  const own = vget('anchos') || {}; const ajustar = new Set(vget('ajustar') || []);
+  const out = {};
+  const fontOfEl = (el, w, scale = 1) => { const cs = getComputedStyle(el); return `${cs.fontStyle} ${w || cs.fontWeight} ${parseFloat(cs.fontSize) * scale}px ${cs.fontFamily}`; };
+  for (const c of cols) {
+    if (own[c] != null) continue;
+    const div = t.querySelector(`td[data-c="${c}"] > div`);
+    if (!div) continue;
+    const cap = 17.15 * parseFloat(getComputedStyle(div).fontSize); // el tope del CSS (no el max-width, que puede ser el de antes)
+    const fN = fontOfEl(div); const fB = fontOfEl(div, '700');
+    const tag = tags.get(c); let extra = 0; let fT = fN; let fTB = fB;
+    if (tag) {
+      const sp = div.querySelector('.tag');
+      extra = sp ? parseFloat(getComputedStyle(sp).paddingLeft) * 2 + 2 : 0.69 * 2 * parseFloat(getComputedStyle(div).fontSize) + 2;
+      fT = fontOfEl(div, null, 0.93); fTB = fontOfEl(div, '700', 0.93);
+    }
+    let max = 0; const seen = new Set();
+    for (const r of rows) {
+      const raw = shown(r, c); if (!raw) continue;
+      const st = sheet.styles[ref(r, c)]; const b = !!(st && st.b); const isTag = tag && val(r, c).trim();
+      const k = `${b ? 1 : 0}${isTag ? 1 : 0}${raw}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      rawMeasure.font = isTag ? (b ? fTB : fT) : (b ? fB : fN);
+      const lines = ajustar.has(c) || (st && st.wr) ? String(raw).split('\n') : [String(raw).replace(/\n/g, ' ')];
+      for (const l of lines) max = Math.max(max, rawMeasure.measureText(l).width + (isTag ? extra : 0));
+      if (max >= cap) break;
+    }
+    const thDiv = t.querySelector(`thead th[data-c="${c}"] > div`);
+    if (thDiv) {
+      rawMeasure.font = fontOfEl(thDiv);
+      const ic = thDiv.querySelector('i');
+      const thCap = 17.15 * parseFloat(getComputedStyle(thDiv).fontSize);
+      max = Math.max(max, Math.min(thCap, rawMeasure.measureText(thDiv.firstChild ? thDiv.firstChild.textContent : '').width + (ic ? ic.offsetWidth : 0) + 4));
+    }
+    if (!max) continue;
+    out[c] = max >= cap ? Math.round((cap / z) * 100) / 100 : Math.ceil(max / z) + 2;
+  }
+  return out;
+}
 function renderReport() {
   const { cols: used, rows: all } = reportData();
   const table = $('rep-table'); const empty = $('rep-empty');
@@ -3174,6 +3467,7 @@ function renderReport() {
   const herr = $('rep-herr');
   if (!used.length) {
     table.innerHTML = '';
+    rv = null; rvEls = null; renderReport.ctx = null; repAutoW = {};
     empty.innerHTML = 'La planilla está vacía. Cargá datos en <button type="button" class="rep-ir" data-go="ficha">Ficha</button> o en <button type="button" class="rep-ir" data-go="tabla">Grilla</button> (la fila 1 son los títulos de las columnas).';
     empty.hidden = false; herr.hidden = true;
     $('rep-total').textContent = 'Sin registros';
@@ -3221,28 +3515,40 @@ function renderReport() {
     return `${h}</tr>`;
   };
   table.classList.toggle('niveles', nivelesOf() > 1);
-  let h = headHtml(cols, used, nums, orden, nf);
-  h += '<tbody>';
+  const h = headHtml(cols, used, nums, orden, nf);
+  // Lo que va en el cuerpo, en orden: grupos y filas (v0.0.30: con muchos, se dibuja solo una ventana, repBodyHtml)
+  const items = [];
   let groups = null;
+  const plegables = vopt('plegables');
+  const sub = vopt('subtotales') && tc != null;
   if (g != null && rows.length) {
     groups = groupRows(rows, g, nums, orden);
-    const plegables = vopt('plegables');
-    const sub = vopt('subtotales') && tc != null;
     groups.forEach((gr, gi) => {
       const closed = plegables && st.plegados.has(gr.v);
-      const t = tags.get(g);
-      const name = gr.v === '' ? '<i>(Sin valor)</i>' : t ? `<span class="tag t${t.color.get(gr.v)}">${esc(gr.v)}</span>` : `<b>${esc(gr.v)}</b>`;
-      h += `<tr class="grupo${plegables ? ' plegable' : ''}" data-g="${gi}"><td colspan="${cols.length}"><div class="g-in">`
-        + `${plegables ? `<span class="g-tog" aria-hidden="true">${closed ? '▸' : '▾'}</span>` : ''}${name}<small>${gr.rows.length}</small>`
-        + `${sub ? `<span class="g-sub">${esc(CALC_TIT[calc])}: <b>${esc(calcTotal(tc, gr.rows, calc))}</b></span>` : ''}</div></td></tr>`;
-      if (!closed) gr.rows.forEach((r, k) => { h += rowHtml(r, k); });
+      items.push({ g: gi, closed, key: `g${gr.v}` });
+      if (!closed) gr.rows.forEach((r, k) => items.push({ r, k, key: `r${r}` }));
     });
-  } else rows.forEach((r, k) => { h += rowHtml(r, k); });
-  table.innerHTML = `${h}</tbody>`;
+  } else rows.forEach((r, k) => items.push({ r, k, key: `r${r}` }));
+  const groupHtml = (gi, closed) => {
+    const gr = groups[gi];
+    const t = tags.get(g);
+    const name = gr.v === '' ? '<i>(Sin valor)</i>' : t ? `<span class="tag t${t.color.get(gr.v)}">${esc(gr.v)}</span>` : `<b>${esc(gr.v)}</b>`;
+    return `<tr class="grupo${plegables ? ' plegable' : ''}" data-g="${gi}"><td colspan="${cols.length}"><div class="g-in">`
+      + `${plegables ? `<span class="g-tog" aria-hidden="true">${closed ? '▸' : '▾'}</span>` : ''}${name}<small>${gr.rows.length}</small>`
+      + `${sub ? `<span class="g-sub">${esc(CALC_TIT[calc])}: <b>${esc(calcTotal(tc, gr.rows, calc))}</b></span>` : ''}</div></td></tr>`;
+  };
+  const ctx = { items, ncols: cols.length, html: (it) => (it.g != null ? groupHtml(it.g, it.closed) : rowHtml(it.r, it.k)) };
+  const anchor = rAnchor();
+  rSync();
+  renderReport.ctx = ctx;
+  table.innerHTML = `${h}<tbody>${repBodyHtml(ctx)}</tbody>`;
   table.dataset.nf = nf;
   renderReport.cols = cols;
+  repAutoW = rv ? repAutoWidths(cols, rows, tags) : {};
   applyRepWidths();
   fixHeadTops();
+  rMeasure();
+  if (rWantTop != null) { repScroll.scrollTop = rWantTop; rWantTop = null; } else rRestore(anchor);
   renderReport.groups = groups;
   empty.hidden = rows.length > 0;
   if (!all.length) empty.innerHTML = `Solo hay títulos (${niv().replace(/^las? /, '')}). Los registros van de la fila ${nivelesOf() + 1} para abajo.`;
@@ -3264,7 +3570,7 @@ function renderReport() {
   }
   herr.hidden = !all.length || (!buscador && fc == null && res.hidden);
 }
-function rerenderFiltered() { renderReport(); repScroll.scrollTop = 0; }
+function rerenderFiltered() { rWantTop = 0; renderReport(); repScroll.scrollTop = 0; }
 let qTimer = 0;
 $('rep-q').addEventListener('input', () => {
   clearTimeout(qTimer);
@@ -3302,6 +3608,7 @@ $('rep-table').addEventListener('click', (e) => {
     return;
   }
   const tr = e.target.closest('tbody tr');
+  if (tr && tr.classList.contains('vsp')) return; // espaciador (v0.0.30)
   if (tr) {
     // Texto cortado («…»): verlo entero (3b). Si no, abrir la fila en la Ficha.
     const td = e.target.closest('td[data-c]');
