@@ -177,6 +177,27 @@ body.resizing.rz-fila, body.resizing.rz-fila * { cursor: row-resize !important; 
   border: 1px solid var(--encab-borde); border-radius: 6px;
 }
 .field input.num { text-align: right; }
+/* Tipo de columna elegido (v0.0.24): el tipo es un botón; lista, casilla, calendario y aviso */
+.field-name button.ft { border: 0; font-family: inherit; cursor: pointer; padding: 1px 8px; }
+.field-name button.ft::after { content: ' ▾'; font-size: 9px; }
+.field-name button.ft.set { background: var(--verde-claro); color: var(--verde); font-weight: 600; }
+.field-name label.fn { cursor: inherit; }
+.field select {
+  display: block; width: 100%; font-size: 16px; padding: 9px 10px; background: #fff; color: var(--texto);
+  border: 1px solid var(--encab-borde); border-radius: 6px; min-height: 42px;
+}
+.field select:focus { outline: 2px solid var(--verde); outline-offset: -1px; border-color: var(--verde); }
+.field .bad, .field input.bad { border-color: #E0A100; background: #FFF8E1; }
+.field .f-warn { display: block; margin: 3px 2px 0; font-size: 12px; color: #8A5A00; }
+.field .f-warn[hidden] { display: none; }
+.f-date { display: flex; gap: 6px; }
+.f-date input[type="text"] { flex: 1; min-width: 0; }
+.f-cal { position: relative; flex: none; width: 44px; display: flex; align-items: center; justify-content: center; border: 1px solid var(--encab-borde); border-radius: 6px; background: #fff; color: var(--verde); overflow: hidden; }
+.f-cal.off { color: var(--texto-2); }
+.field .f-cal input[type="date"] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; padding: 0; border: 0; margin: 0; cursor: pointer; }
+.f-chk { display: flex; align-items: center; gap: 10px; min-height: 42px; }
+.field .f-chk input[type="checkbox"] { display: inline-block; width: 26px; height: 26px; margin: 0; accent-color: var(--verde); flex: none; }
+.f-chk span { font-size: 16px; color: var(--texto); }
 .field input:focus { outline: 2px solid var(--verde); outline-offset: -1px; border-color: var(--verde); }
 .add-field { margin-top: 4px; }
 
@@ -522,6 +543,18 @@ body.ro .formula { background: #F4F4F4; }
 .fm-o small { color: var(--texto-2); font-size: 12px; min-height: 1em; }
 .fm-o.on { background: var(--verde-claro); border-color: var(--verde); color: var(--verde); font-weight: 600; }
 .fm-o:active, .fm-sw .sw:active { background-color: var(--verde-medio); }
+/* Fuente, tamaño y bordes (v0.0.24) */
+.fm-fn .fm-o span { font-size: 15px; }
+.fm-fs .sw { width: auto; min-width: 34px; padding: 0 6px; color: var(--texto); }
+.fm-fs .sw.on { background: var(--verde-claro); color: var(--verde); }
+.fm-bd { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--encab-borde); border-radius: 8px; overflow: hidden; }
+.fm-bd .al-b { border-bottom: 1px solid var(--encab-borde); }
+.fm-bd .al-b:nth-child(4n) { border-right: 0; }
+.fm-bd .al-b:nth-child(n+5) { border-bottom: 0; }
+.fm-sub { font-size: 12px; color: var(--texto-2); margin: 8px 0 4px; }
+.fm-bst { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.fm-bst .fm-o { align-items: stretch; gap: 4px; padding: 8px 9px 5px; }
+.fm-bst .fm-o i { display: block; height: 0; margin: 4px 0 2px; }
 
 /* Atajos de teclado (paso 11, v0.0.21) */
 .keys-h { margin: 12px 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--verde); }

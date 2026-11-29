@@ -96,5 +96,21 @@ check('orden de llegada distinto: mismo resultado', canon(HY.toFile(u1)) === can
   check('sin frz en el archivo (v0.0.14) no se borra lo inmovilizado', canon(HY.toFile(R).frz) === '{"c":0,"r":0}');
 }
 
+
+// Etapa 3c-1 (v0.0.24): tipos de columna de la Ficha; sacar el último ({}) también llega; un archivo sin tipos no los borra
+{
+  const P = HY.newDoc(); HY.applyFile(P, { ...base, tipos: { 1: { t: 'n' }, 3: { t: 'l', o: ['Alta', 'Baja'] } } });
+  const Q = viaCloud(P);
+  check('tipos bajan igual', canon(HY.toFile(Q).tipos) === '{"1":{"t":"n"},"3":{"o":["Alta","Baja"],"t":"l"}}', canon(HY.toFile(Q).tipos));
+  const fq = HY.toFile(Q); HY.applyFile(Q, { ...clone(fq), tipos: {} }, fq);
+  const P2 = viaCloud(P); HY.merge(P2, HY.stateBytes(Q));
+  check('sacar todos los tipos en Q llega a P', canon(HY.toFile(P2).tipos) === '{}', canon(HY.toFile(P2).tipos));
+  // Una copia de main.js que no tiene tipos (abierta antes de que llegaran) no los borra: con prev, solo lo que cambió
+  const R = viaCloud(Q); HY.applyFile(R, { ...clone(HY.toFile(R)), tipos: { 2: { t: 'd' } } }, HY.toFile(R));
+  const old = clone(base); const old2 = { ...clone(base), cells: { ...base.cells, D9: 'x' } };
+  HY.applyFile(R, old2, old);
+  check('un archivo viejo sin tipos no los borra', canon(HY.toFile(R).tipos) === '{"2":{"t":"d"}}' && HY.toFile(R).cells.D9 === 'x', canon(HY.toFile(R).tipos));
+}
+
 console.log(mal ? `${mal} MAL` : 'todo OK');
 process.exit(mal ? 1 : 0);

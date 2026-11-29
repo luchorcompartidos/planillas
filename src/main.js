@@ -1,4 +1,7 @@
-// Planillas — Paso 8 (v0.0.20): inicio de sesión con Google (cuenta.js, cuenta-ui.js). Antes, Etapa 2c-2 (v0.0.19): Deshacer / Rehacer general (historial.js): cada edición propia (celdas, formato,
+// Planillas — Paso 9, parte 3c-1 (v0.0.24): bordes editables (Formato de celda: dónde, línea y color; la línea entre dos
+// celdas se dibuja una sola vez), fuente y tamaño de letra, y tipo de cada columna para la Ficha (sheet.tipos: número,
+// fecha con calendario, Sí/No, lista de opciones; con el .xlsx como validación de datos).
+// Paso 8 (v0.0.20): inicio de sesión con Google (cuenta.js, cuenta-ui.js). Antes, Etapa 2c-2 (v0.0.19): Deshacer / Rehacer general (historial.js): cada edición propia (celdas, formato,
 // anchos, altos, inmovilizar, insertar/borrar, pegar, Ficha, Reporte) con ↶ ↷ en la barra verde y Ctrl+Z / Ctrl+Y;
 // lo que llega de otro dispositivo o persona no se deshace (y si cambió después lo mismo, se saltea con aviso).
 // Etapa 4a (v0.0.18): fórmulas (motor propio en formulas.js: texto que empieza con «=», nombres en castellano
@@ -73,7 +76,9 @@ const repScroll = $('rep-scroll');
 // sheet = archivo abierto = { id, name, created, updated, rows, cols, cells: { "A1": "texto" },
 //   styles: { "A1": { b, i, fc, bg, ha, bd, nf, … } }, colW: { 0: ancho Excel }, rowH: { 0: alto en puntos },
 //   view: 'tabla' | 'reporte' | 'ficha', vista: { ajustes del Reporte, ver "Configurar vista" },
-//   frz: { r, c } filas y columnas inmovilizadas en la Grilla (v0.0.15; { r: 0, c: 0 } = ninguna) }
+//   frz: { r, c } filas y columnas inmovilizadas en la Grilla (v0.0.15; { r: 0, c: 0 } = ninguna),
+//   tipos: { "2": { t: 'n' }, "4": { t: 'l', o: ['Alta', 'Baja'] } } tipo elegido de cada columna para la Ficha
+//     (v0.0.24; t = 't' texto, 'n' número, 'd' fecha, 'b' Sí/No, 'l' lista; sin clave = automático; {} = ninguno) }
 // (detalle del formato en transfer.js)
 let sheet = null;
 let sel = { r: 0, c: 0 };
@@ -323,7 +328,7 @@ function shift(axis, at, delta) {
   // Las fórmulas siguen a sus celdas (v0.0.18): A5 pasa a A6 al insertar arriba; la de una fila borrada da #¡REF!
   for (const [k, v] of Object.entries(sheet.cells)) if (isFormula(v)) sheet.cells[k] = shiftRefs(v, axis, at, delta);
   sheet.styles = byCell(sheet.styles);
-  if (axis === 'r') sheet.rowH = byIndex(sheet.rowH); else { sheet.colW = byIndex(sheet.colW); shiftVista(move); }
+  if (axis === 'r') sheet.rowH = byIndex(sheet.rowH); else { sheet.colW = byIndex(sheet.colW); shiftVista(move); if (sheet.tipos) sheet.tipos = byIndex(sheet.tipos); }
   // Insertar o borrar dentro de lo inmovilizado lo agranda o achica (como Excel)
   const fz = sheet.frz && (sheet.frz[axis] | 0);
   if (fz && at < fz) sheet.frz = { ...sheet.frz, [axis]: Math.max(0, fz + delta) };
@@ -347,7 +352,15 @@ const SIDE = { t: 'top', r: 'right', b: 'bottom', l: 'left' };
 const HEX = /^#[0-9A-F]{6}$/i;
 const colPx = (w) => Math.max(16, Math.round(w * 7 + 5));
 const rowPx = (h) => Math.max(14, Math.round((h * 4) / 3));
-function cellCss(st, tall) {
+// Fuente con un respaldo del mismo tipo (v0.0.24): en Android no están Times New Roman ni Courier New
+function fontStack(n) {
+  const f = String(n).replace(/['"\\<>;&]/g, '');
+  const g = /mono|courier|consol|menlo/i.test(f) ? 'monospace' : /times|georgia|garamond|cambria|book|serif/i.test(f) && !/sans/i.test(f) ? 'serif' : 'system-ui,sans-serif';
+  return `'${f}',${g}`;
+}
+// nb (v0.0.24): bordes ya resueltos con las vecinas (render): cada línea se dibuja una sola vez, como abajo o a la derecha
+// de una celda; arriba y a la izquierda solo en la fila 1 y en la columna A.
+function cellCss(st, tall, nb) {
   let s = '';
   if (st) {
     if (st.b) s += 'font-weight:700;';
@@ -355,16 +368,17 @@ function cellCss(st, tall) {
     if (st.u || st.s) s += `text-decoration:${st.u ? 'underline' : ''}${st.s ? ' line-through' : ''};${/double/.test(st.u) ? 'text-decoration-style:double;' : ''}`;
     if (HEX.test(st.fc)) s += `color:${st.fc};`;
     if (HEX.test(st.bg)) s += `background:${st.bg};`;
-    if (st.fn) s += `font-family:'${String(st.fn).replace(/['"\\<>;&]/g, '')}',system-ui,sans-serif;`;
+    if (st.fn) s += `font-family:${fontStack(st.fn)};`;
     if (st.fs) s += `font-size:calc(${+st.fs}pt * var(--zg));`;
     if (st.ha && H_ALIGN[st.ha]) s += `text-align:${H_ALIGN[st.ha]};`;
     if (st.va && V_ALIGN[st.va]) s += `vertical-align:${V_ALIGN[st.va]};`;
     if (st.wr) s += 'white-space:pre-wrap;word-break:break-word;';
-    if (st.bd) {
-      for (const [k, side] of Object.entries(SIDE)) {
-        const b = st.bd[k];
-        if (b && BORDER[b.st]) s += `border-${side}:${BORDER[b.st]} ${HEX.test(b.c) ? b.c : '#000'};`;
-      }
+  }
+  const bd = nb !== undefined ? nb : st && st.bd;
+  if (bd) {
+    for (const [k, side] of Object.entries(SIDE)) {
+      const b = bd[k];
+      if (b && BORDER[b.st]) s += `border-${side}:${BORDER[b.st]} ${HEX.test(b.c) ? b.c : '#000'};`;
     }
   }
   if (tall && !(st && st.va)) s += 'vertical-align:bottom;'; // fila con alto propio: abajo, como en Excel
@@ -382,6 +396,19 @@ function render() {
   const wrapRows = new Set();
   for (const [k, st] of Object.entries(styles)) { if (st && st.wr) { const p = parseRef(k); if (p) wrapRows.add(p.r); } }
   const wCss = [];
+  // Bordes (v0.0.24): la línea entre dos celdas es la de abajo/derecha de una o la de arriba/izquierda de la otra
+  const anyBd = Object.values(styles).some((st) => st && st.bd);
+  const bdAt = (r, c) => { const st = styles[ref(r, c)]; return st && st.bd; };
+  const edges = (r, c) => {
+    const own = bdAt(r, c); const dn = r + 1 < sheet.rows ? bdAt(r + 1, c) : null; const rt = c + 1 < sheet.cols ? bdAt(r, c + 1) : null;
+    if (!own && !dn && !rt) return null;
+    const nb = {};
+    if (own && own.t && r === 0) nb.t = own.t;
+    if (own && own.l && c === 0) nb.l = own.l;
+    const b = (own && own.b) || (dn && dn.t); if (b) nb.b = b;
+    const x = (own && own.r) || (rt && rt.l); if (x) nb.r = x;
+    return nb;
+  };
   let h = '<thead><tr><th class="corner"></th>';
   for (let c = 0; c < sheet.cols; c++) {
     const w = colW[c] != null ? colPx(colW[c]) : 0;
@@ -398,7 +425,7 @@ function render() {
       const raw = sheet.cells[k] || '';
       const v = raw && (isFormula(raw) || (styles[k] && styles[k].nf)) ? shown(r, c) : raw;
       const cls = raw ? cellCls(r, c, raw) : '';
-      const css = wCss[c] + hCss + cellCss(styles[k], !!hp || wrapRows.has(r));
+      const css = wCss[c] + hCss + cellCss(styles[k], !!hp || wrapRows.has(r), anyBd ? edges(r, c) : undefined);
       h += `<td data-r="${r}" data-c="${c}"${cls ? ` class="${cls}"` : ''}${css ? ` style="${css}"` : ''}>${esc(v)}</td>`;
     }
     h += '</tr>';
@@ -871,6 +898,7 @@ function openCellMenu(focus) {
     { label: `Ancho de ${colsTxt}…`, fn: () => askSize('c', R.c1, R.c2) },
     { label: 'Ajustar ancho al contenido', fn: () => autoFit(R.c1, R.c2) },
     { label: 'Ancho normal', fn: () => resetSize('c', R.c1, R.c2), disabled: !rangeHas(sheet.colW, R.c1, R.c2) },
+    { label: `Tipo del campo en la Ficha (${tipoOf(c) ? TIPOS[tipoOf(c).t] : 'automático'})…`, fn: () => showTipo(c) },
     { label: `Borrar columna ${colName(c)}`, fn: () => deleteCol(c), danger: true },
   ];
   const F = frzOf();
@@ -1489,8 +1517,8 @@ $('menu-items').addEventListener('click', (e) => {
 });
 
 // ---------- Formato de celda (v0.0.18) ----------
-// Negrita, cursiva, subrayado, tachado, color del texto, relleno y formato de número/fecha/moneda (nf), sobre la celda o el
-// rango elegido. Mismas claves que el formato importado (b, i, u, s, fc, bg, nf): se ve en la Grilla y en el Reporte, se
+// Negrita, cursiva, subrayado, tachado, fuente y tamaño (fn, fs; v0.0.24), color del texto, relleno, bordes (bd; v0.0.24)
+// y formato de número/fecha/moneda (nf), sobre la celda o el rango elegido. Mismas claves que el formato importado (b, i, u, s, fc, bg, nf): se ve en la Grilla y en el Reporte, se
 // sincroniza por celda y va y viene con el .xlsx. Panel en la hoja inferior, como la alineación; cada toque, con Deshacer.
 const FC_COLS = ['#000000', '#7F7F7F', '#C00000', '#FF0000', '#ED7D31', '#BF8F00', '#00B050', '#0070C0', '#002060', '#7030A0', '#FFFFFF'];
 const BG_COLS = ['#F2F2F2', '#D9D9D9', '#FFC7CE', '#FCE4D6', '#FFF2CC', '#FFFF00', '#C6EFCE', '#DDEBF7', '#BDD7EE', '#E4DFEC', '#FFE5F1'];
@@ -1500,6 +1528,57 @@ const NF_OPTS = [
   ['dd/mm/yyyy', 'Fecha'], ['d "de" mmmm "de" yyyy', 'Fecha larga'], ['dd/mm/yyyy hh:mm', 'Fecha y hora'], ['hh:mm', 'Hora'], ['@', 'Texto (tal cual)'],
 ];
 const FMT_TXT = { b: 'Negrita', i: 'Cursiva', u: 'Subrayado', s: 'Tachado' };
+// Fuente y tamaño (v0.0.24): fn = nombre de la fuente (como en Excel), fs = tamaño en puntos
+const FONTS = ['Calibri', 'Arial', 'Verdana', 'Times New Roman', 'Georgia', 'Courier New'];
+const FS_OPTS = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 36];
+// Bordes (v0.0.24): «lápiz» (estilo y color elegidos) y dónde ponerlo. st = estilos de Excel (los mismos del .xlsx)
+const BD_ST = [['thin', 'Fino'], ['medium', 'Medio'], ['thick', 'Grueso'], ['dotted', 'Puntos'], ['dashed', 'Guiones'], ['double', 'Doble']];
+const BD_COLS = ['#000000', '#7F7F7F', '#C00000', '#ED7D31', '#00B050', '#0070C0', '#7030A0'];
+const BD_WHERE = [['all', 'Todos'], ['out', 'Exterior'], ['in', 'Internos'], ['none', 'Ninguno'], ['t', 'Arriba'], ['b', 'Abajo'], ['l', 'Izquierda'], ['r', 'Derecha']];
+let bdPen = { st: 'thin', c: '#000000' };
+// Ícono de cada «dónde»: cuadrado de 2 × 2 con las líneas que se ponen marcadas
+function bdIcon(w) {
+  const on = { t: [[3, 3, 21, 3]], b: [[3, 21, 21, 21]], l: [[3, 3, 3, 21]], r: [[21, 3, 21, 21]], in: [[12, 3, 12, 21], [3, 12, 21, 12]] };
+  on.out = [...on.t, ...on.b, ...on.l, ...on.r]; on.all = [...on.out, ...on.in]; on.none = [];
+  const ln = (a, x) => `<line x1="${a[0]}" y1="${a[1]}" x2="${a[2]}" y2="${a[3]}"${x}/>`;
+  const faint = [...on.out, ...on.in].map((a) => ln(a, ' stroke="#9AA59F" stroke-width="1" stroke-dasharray="2 2"')).join('');
+  return `<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">${faint}${on[w].map((a) => ln(a, ' stroke="currentColor" stroke-width="2.6"')).join('')}</svg>`;
+}
+const OPP = { t: ['b', -1, 0], b: ['t', 1, 0], l: ['r', 0, -1], r: ['l', 0, 1] };
+function setSide(r, c, side, val) {
+  const k = ref(r, c);
+  const bd = { ...((sheet.styles[k] && sheet.styles[k].bd) || {}) };
+  if (val) bd[side] = { ...val }; else delete bd[side];
+  setStyleKey(k, 'bd', Object.keys(bd).length ? bd : 0);
+}
+// Una línea entre dos celdas se guarda en las dos (como Excel), así quitarla o cambiarla no deja la de la vecina
+function setEdge(r, c, side, val) {
+  setSide(r, c, side, val);
+  const [o, dr, dc] = OPP[side]; const r2 = r + dr; const c2 = c + dc;
+  if (r2 >= 0 && c2 >= 0 && r2 < sheet.rows && c2 < sheet.cols) setSide(r2, c2, o, val);
+}
+function setBorders(where) {
+  commit();
+  if (isRO()) { roNotice(); return; }
+  const R = rect(); const keep = { sel, far };
+  const r2 = Math.min(R.r2, sheet.rows - 1); const c2 = Math.min(R.c2, sheet.cols - 1);
+  const pen = where === 'none' ? null : { st: bdPen.st, c: bdPen.c };
+  const name = BD_WHERE.find(([x]) => x === where)[1];
+  withUndo(`Bordes: ${name.toLowerCase()} (${rectName(R)})`, () => {
+    for (let r = R.r1; r <= r2; r++) {
+      for (let c = R.c1; c <= c2; c++) {
+        const T = r === R.r1; const B = r === r2; const L = c === R.c1; const Rt = c === c2;
+        const sides = where === 'all' || where === 'none' ? ['t', 'r', 'b', 'l']
+          : where === 'out' ? [T && 't', B && 'b', L && 'l', Rt && 'r']
+            : where === 'in' ? [!T && 't', !B && 'b', !L && 'l', !Rt && 'r']
+              : [(where === 't' && T) || (where === 'b' && B) || (where === 'l' && L) || (where === 'r' && Rt) ? where : null];
+        for (const sd of sides) if (sd) setEdge(r, c, sd, pen);
+      }
+    }
+  });
+  sel = keep.sel; far = keep.far; paintSelection();
+  if (fmtOpen) drawFmt();
+}
 let fmtOpen = false;
 function setFmt(key, v, label) {
   commit();
@@ -1545,11 +1624,30 @@ function drawFmt() {
   };
   const cur = st.nf || '';
   const known = NF_OPTS.some(([x]) => x === cur);
+  const fnCur = st.fn || ''; const fsCur = st.fs ? +st.fs : 0;
+  const fonts = fnCur && !FONTS.includes(fnCur) ? [fnCur, ...FONTS] : FONTS;
+  const sizes = fsCur && !FS_OPTS.includes(fsCur) ? [...FS_OPTS, fsCur].sort((a, b) => a - b) : FS_OPTS;
+  const bdCss = (x) => `${BORDER[x].replace(/^3px/, '4px')} currentColor`;
   $('menu-title').textContent = `Formato de ${rectName()}`;
   $('menu-items').innerHTML = '<div class="al-panel">'
     + `<div class="al-lbl">Estilo</div><div class="al-seg">${tog('b', '<b>N</b>')}${tog('i', '<i>K</i>')}${tog('u', '<u>S</u>')}${tog('s', '<s>abc</s>')}</div>`
+    + `<div class="al-lbl">Fuente</div><div class="fm-nf fm-fn">`
+    + `<button type="button" class="fm-o${!fnCur ? ' on' : ''}" data-f="fn" data-v=""><span>Automática</span></button>`
+    + fonts.map((f) => `<button type="button" class="fm-o${f === fnCur ? ' on' : ''}" data-f="fn" data-v="${esc(f)}"><span style="font-family:${esc(fontStack(f))}">${esc(f)}</span></button>`).join('')
+    + '</div>'
+    + `<div class="al-lbl">Tamaño de letra (puntos)</div><div class="fm-sw fm-fs" role="group">`
+    + `<button type="button" class="sw${!fsCur ? ' on' : ''}" data-f="fs" data-v="" aria-label="Tamaño normal">A</button>`
+    + sizes.map((z) => `<button type="button" class="sw${z === fsCur ? ' on' : ''}" data-f="fs" data-v="${z}">${z}</button>`).join('')
+    + '</div>'
     + `<div class="al-lbl">Color del texto</div>${sw('fc', FC_COLS, 'Automático')}`
     + `<div class="al-lbl">Relleno</div>${sw('bg', BG_COLS, 'Sin relleno')}`
+    + '<div class="al-lbl">Bordes</div><div class="fm-bd">'
+    + BD_WHERE.map(([w, l]) => `<button type="button" class="al-b fm-bw" data-f="bdw" data-v="${w}">${bdIcon(w)}<small>${l}</small></button>`).join('')
+    + '</div><div class="fm-sub">Línea</div><div class="fm-bst" role="group">'
+    + BD_ST.map(([x, l]) => `<button type="button" class="fm-o${bdPen.st === x ? ' on' : ''}" data-f="bds" data-v="${x}" aria-label="${l}"><i style="border-top:${bdCss(x)};color:${bdPen.c}"></i><small>${l}</small></button>`).join('')
+    + '</div><div class="fm-sub">Color de la línea</div><div class="fm-sw" role="group">'
+    + BD_COLS.map((c) => `<button type="button" class="sw${bdPen.c === c ? ' on' : ''}" data-f="bdc" data-v="${c}" style="background:${c}" aria-label="${c}"></button>`).join('')
+    + '</div><p class="al-nota">Elegí la línea y el color, y después dónde va el borde. «Ninguno» los saca (también la línea compartida con las celdas de al lado).</p>'
     + `<div class="al-lbl">Número, fecha o moneda</div><div class="fm-nf">`
     + (known ? '' : `<button type="button" class="fm-o on" data-f="nf" data-v="${esc(cur)}"><span>Importado: ${esc(cur)}</span><small>${esc(sample(cur))}</small></button>`)
     + NF_OPTS.map(([x, l]) => `<button type="button" class="fm-o${x === cur ? ' on' : ''}" data-f="nf" data-v="${esc(x)}"><span>${l}</span><small>${esc(sample(x))}</small></button>`).join('')
@@ -1564,6 +1662,10 @@ $('menu-items').addEventListener('click', (e) => {
   if (f === 'ok') { closeMenu(); return; }
   if (FMT_TXT[f]) { toggleFmt(f); return; }
   const v = b.dataset.v || '';
+  if (f === 'bdw') { setBorders(v); return; }
+  if (f === 'bds' || f === 'bdc') { bdPen = { ...bdPen, [f === 'bds' ? 'st' : 'c']: v }; drawFmt(); return; }
+  if (f === 'fn') { setFmt('fn', v, v ? `Fuente: ${v}` : 'Fuente automática'); return; }
+  if (f === 'fs') { setFmt('fs', v ? +v : 0, v ? `Tamaño: ${v} pt` : 'Tamaño normal'); return; }
   if (f === 'nf') { const o = NF_OPTS.find(([x]) => x === v); setFmt('nf', v, `Formato: ${o ? o[1] : v}`); return; }
   setFmt(f, v, f === 'fc' ? (v ? 'Color del texto' : 'Color automático') : (v ? 'Relleno' : 'Sin relleno'));
 });
@@ -1746,6 +1848,86 @@ function colKind(c, mr = lastUsed().mr) {
   return num ? 'Número' : fec ? 'Fecha' : txt ? 'Texto' : 'Vacío';
 }
 
+// ---------- Tipo de columna elegido a mano (Etapa 3c-1, v0.0.24) ----------
+// sheet.tipos[c] = { t, o }: cómo se escribe ese campo en la Ficha (teclado de números, calendario, casilla, lista).
+// No cambia lo guardado en las celdas (siguen siendo texto, como siempre) ni bloquea otro valor: lo marca y avisa.
+// Va y viene con el .xlsx como «validación de datos» (lista, Sí/No, número y fecha), se sincroniza y se deshace.
+const TIPOS = { t: 'Texto', n: 'Número', d: 'Fecha', b: 'Sí/No', l: 'Lista' };
+const TIPO_D = { t: 'teclado común', n: 'teclado de números', d: 'con calendario', b: 'casilla para tildar' };
+const MAX_OPC = 200;
+function tipoOf(c) {
+  const t = sheet && sheet.tipos && sheet.tipos[c];
+  if (!t || !TIPOS[t.t]) return null;
+  if (t.t === 'l' && !(Array.isArray(t.o) && t.o.length)) return null;
+  return t;
+}
+const SI_RE = /^(s[ií]|s|x|✓|✔|verdadero|true|1|yes)$/i;
+// Palabras de Sí/No de la columna: VERDADERO/FALSO (o TRUE/FALSE) si ya las usa; si no, Sí/No
+function boolWords(c) {
+  const { mr } = lastUsed();
+  for (let r = nivelesOf(); r <= mr; r++) {
+    const v = val(r, c).trim();
+    if (/^(verdadero|falso)$/i.test(v)) return ['VERDADERO', 'FALSO'];
+    if (/^(true|false)$/i.test(v)) return ['TRUE', 'FALSE'];
+  }
+  return ['Sí', 'No'];
+}
+// Valores distintos de la columna (para armar la lista), en el orden en que aparecen
+function colValues(c) {
+  const { mr } = lastUsed(); const out = []; const seen = new Set();
+  for (let r = nivelesOf(); r <= mr && out.length < MAX_OPC; r++) {
+    const v = val(r, c).trim();
+    if (v && !isFormula(v) && !seen.has(v.toLowerCase())) { seen.add(v.toLowerCase()); out.push(v); }
+  }
+  return out;
+}
+function setTipo(c, t) {
+  const label = `Tipo de ${headName(c) || `la columna ${colName(c)}`}: ${t ? TIPOS[t.t].toLowerCase() : 'automático'}`;
+  // Sin tipos queda {} (no se borra la clave): así sacar el último también llega a los otros dispositivos
+  const keep = rec;
+  withUndo(label, () => { const all = { ...(sheet.tipos || {}) }; if (t) all[c] = t; else delete all[c]; sheet.tipos = all; });
+  if (view === 'ficha') { rec = keep; renderFicha(c, true); }
+}
+function showTipo(c) {
+  if (isRO()) { roNotice(); return; }
+  commit();
+  const cur = tipoOf(c);
+  const mark = (on) => (on ? '✓ ' : '');
+  const items = [
+    { label: `${mark(!cur)}Automático (según lo escrito: ${colKind(c)})`, fn: () => setTipo(c, null) },
+    ...['t', 'n', 'd', 'b'].map((t) => ({ label: `${mark(cur && cur.t === t)}${TIPOS[t]} (${TIPO_D[t]})`, fn: () => setTipo(c, { t }) })),
+    { label: `${mark(cur && cur.t === 'l')}Lista de opciones${cur && cur.t === 'l' ? ` (${cur.o.length}): cambiarla` : ''}…`, fn: () => askLista(c) },
+  ];
+  showMenu(`Tipo del campo «${headName(c) || `Columna ${colName(c)}`}»`, items);
+}
+async function askLista(c) {
+  const cur = tipoOf(c);
+  const base = cur && cur.t === 'l' ? cur.o : colValues(c);
+  const txt = await ask({
+    title: 'Lista de opciones',
+    text: `Escribí las opciones separadas con «;»${cur && cur.t === 'l' ? '' : base.length ? ' (ya están las que hay en la columna)' : ''}. En la Ficha se eligen de una lista.`,
+    input: base.join('; '), ok: 'Listo',
+  });
+  if (txt == null) return;
+  const o = []; const seen = new Set();
+  for (const x of String(txt).split(/[;\n]/)) {
+    const v = x.trim().slice(0, 100);
+    if (v && !seen.has(v.toLowerCase()) && o.length < MAX_OPC) { seen.add(v.toLowerCase()); o.push(v); }
+  }
+  if (!o.length) { snack('La lista quedó vacía: no se cambió el tipo'); return; }
+  setTipo(c, { t: 'l', o });
+}
+// Aviso debajo del campo si lo escrito no es del tipo elegido
+function tipoWarn(t, v) {
+  if (!t || !v) return '';
+  if (t.t === 'n' && !toNumber(v)) return 'No es un número';
+  if (t.t === 'd' && !toDate(v)) return 'No es una fecha (dd/mm/aaaa)';
+  if (t.t === 'l' && !t.o.some((x) => x.toLowerCase() === v.trim().toLowerCase())) return 'No está en la lista';
+  return '';
+}
+const isoOf = (v) => { const d = toDate(v); return d && d.nf.startsWith('dd') ? d.date.toISOString().slice(0, 10) : ''; };
+const ICON_CAL = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M7 2h2v2h6V2h2v2h3a1 1 0 0 1 1 1v15a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3V2Zm12 8H5v9h14v-9ZM5 6v2h14V6H5Zm2 6h3v3H7v-3Z"/></svg>';
+
 // ---------- Vista Ficha ----------
 function fieldCount() {
   const { mc } = lastUsed();
@@ -1767,10 +1949,33 @@ function renderFicha(focusCol, scrollOnly = false) {
     const fx = isFormula(raw);
     const v = fx ? shown(rec, c) : raw;
     const cls = `${cellCls(rec, c, raw)}${fx ? ' fx' : ''}`.trim();
-    h += `<label class="field"><span class="field-name${name ? '' : ' sin-nombre'}"><span class="fn">${esc(name || `Columna ${colName(c)}`)}</span>`
-      + `<em class="ft" data-ft="${c}">${colKind(c, mr)}</em><small>${colName(c)}${rec + 1}</small></span>`
-      + `<input type="text" data-c="${c}" value="${esc(v)}" autocomplete="off" enterkeyhint="${c < n - 1 ? 'next' : 'done'}"${cls ? ` class="${cls}"` : ''}${ro || fx ? ' readonly' : ''}${fx ? ' data-fx="1"' : ''}>`
-      + `${fx ? `<span class="f-fx" data-fxc="${c}">${esc(raw)}</span>` : ''}</label>`;
+    const tp = fx ? null : tipoOf(c);
+    const warn = tipoWarn(tp, v);
+    const ft = tp ? `<button type="button" class="ft set" data-ft="${c}" aria-label="Tipo: ${TIPOS[tp.t]} (cambiar)">${TIPOS[tp.t]}</button>`
+      : `<button type="button" class="ft" data-ft="${c}" aria-label="Tipo: ${colKind(c, mr)} (elegir)">${colKind(c, mr)}</button>`;
+    const text = (extra = '') => `<input type="text" id="ff${c}" data-c="${c}" value="${esc(v)}" autocomplete="off" enterkeyhint="${c < n - 1 ? 'next' : 'done'}"`
+      + `${cls || warn ? ` class="${`${cls}${warn ? ' bad' : ''}`.trim()}"` : ''}${ro || fx ? ' readonly' : ''}${fx ? ' data-fx="1"' : ''}${extra}>`;
+    let ctl;
+    if (tp && tp.t === 'n') ctl = text(' inputmode="decimal"');
+    else if (tp && tp.t === 'd') {
+      // Calendario: un <input type="date"> invisible encima del botón (el toque lo abre en cualquier WebView; showPicker
+      // pide Chromium 99). Lo elegido se escribe como dd/mm/aaaa, igual que a mano.
+      ctl = `<span class="f-date">${text(' placeholder="dd/mm/aaaa"')}<span class="f-cal${ro ? ' off' : ''}">${ICON_CAL}`
+        + `${ro ? '' : `<input type="date" data-dc="${c}" value="${isoOf(v)}" tabindex="-1" aria-label="Elegir la fecha">`}</span></span>`;
+    } else if (tp && tp.t === 'b') {
+      const on = SI_RE.test(v.trim());
+      ctl = `<span class="f-chk"><input type="checkbox" id="ff${c}" data-k="${c}"${on ? ' checked' : ''}${ro ? ' disabled' : ''}>`
+        + `<span data-bl="${c}">${esc(on ? v : v || '—')}</span></span>`;
+    } else if (tp && tp.t === 'l') {
+      const has = tp.o.some((x) => x === v);
+      ctl = `<select id="ff${c}" data-k="${c}"${warn ? ' class="bad"' : ''}${ro ? ' disabled' : ''}><option value=""${v ? '' : ' selected'}></option>`
+        + `${v && !has ? `<option value="${esc(v)}" selected>${esc(v)}</option>` : ''}`
+        + tp.o.map((x) => `<option value="${esc(x)}"${x === v ? ' selected' : ''}>${esc(x)}</option>`).join('') + '</select>';
+    } else ctl = text();
+    h += `<div class="field"><span class="field-name${name ? '' : ' sin-nombre'}"><label class="fn" for="ff${c}">${esc(name || `Columna ${colName(c)}`)}</label>`
+      + `${ft}<small>${colName(c)}${rec + 1}</small></span>${ctl}`
+      + `<span class="f-warn" data-wc="${c}"${warn ? '' : ' hidden'}>${esc(warn)}</span>`
+      + `${fx ? `<span class="f-fx" data-fxc="${c}">${esc(raw)}</span>` : ''}</div>`;
   }
   fields.innerHTML = h;
   let head = '';
@@ -1779,7 +1984,7 @@ function renderFicha(focusCol, scrollOnly = false) {
   $('ficha-head').innerHTML = head;
   updateFichaNav(mr);
   if (focusCol != null) {
-    const inp = fields.querySelector(`input[data-c="${focusCol}"]`);
+    const inp = fields.querySelector(`#ff${focusCol}`);
     if (inp) {
       if (scrollOnly) inp.scrollIntoView({ block: 'center' });
       else { inp.focus({ preventScroll: true }); inp.scrollIntoView({ block: 'center' }); }
@@ -1803,8 +2008,12 @@ fields.addEventListener('input', (e) => {
   if (rec >= sheet.rows) sheet.rows = rec + 1;
   setCell(rec, c, inp.value);
   inp.classList.toggle('num', isNum(inp.value));
+  const tp = tipoOf(c);
   const ft = fields.querySelector(`[data-ft="${c}"]`);
-  if (ft) ft.textContent = colKind(c);
+  if (ft && !tp) ft.textContent = colKind(c);
+  if (tp) fieldWarn(c, tp, inp.value);
+  const dc = fields.querySelector(`input[data-dc="${c}"]`);
+  if (dc) dc.value = isoOf(inp.value);
   // Las fórmulas de este registro se recalculan a la vista (v0.0.18)
   fields.querySelectorAll('input[data-fx]').forEach((x) => {
     const xc = +x.dataset.c; x.value = shown(rec, xc);
@@ -1812,23 +2021,64 @@ fields.addEventListener('input', (e) => {
   });
   updateFichaNav();
 });
+function fieldWarn(c, tp, v) {
+  const w = tipoWarn(tp, v);
+  const el = fields.querySelector(`[data-wc="${c}"]`);
+  if (el) { el.textContent = w; el.hidden = !w; }
+  const ctl = fields.querySelector(`#ff${c}`);
+  if (ctl) ctl.classList.toggle('bad', !!w);
+}
+// Casilla Sí/No, lista y calendario (v0.0.24)
+fields.addEventListener('change', (e) => {
+  const t = e.target;
+  if (isRO()) return;
+  if (t.dataset.k != null || t.dataset.dc != null) { if (rec >= sheet.rows) sheet.rows = rec + 1; }
+  if (t.type === 'checkbox' && t.dataset.k != null) {
+    const c = +t.dataset.k; const [yes, no] = boolWords(c);
+    setCell(rec, c, t.checked ? yes : no);
+    const l = fields.querySelector(`[data-bl="${c}"]`); if (l) l.textContent = t.checked ? yes : no;
+  } else if (t.tagName === 'SELECT' && t.dataset.k != null) {
+    const c = +t.dataset.k;
+    setCell(rec, c, t.value);
+    fieldWarn(c, tipoOf(c), t.value);
+  } else if (t.dataset.dc != null) {
+    const c = +t.dataset.dc; const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(t.value);
+    const v = m ? `${m[3]}/${m[2]}/${m[1]}` : '';
+    setCell(rec, c, v);
+    const inp = fields.querySelector(`input[data-c="${c}"]`); if (inp) inp.value = v;
+    fieldWarn(c, tipoOf(c), v);
+  } else return;
+  fields.querySelectorAll('input[data-fx]').forEach((x) => {
+    const xc = +x.dataset.c; x.value = shown(rec, xc);
+    const k = cellCls(rec, xc); x.classList.toggle('num', k === 'num'); x.classList.toggle('err', k === 'err');
+  });
+  updateFichaNav();
+});
+// Tocar el tipo de un campo: elegirlo (v0.0.24)
+fields.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-ft]');
+  if (b) { e.preventDefault(); showTipo(+b.dataset.ft); }
+});
 fields.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter') return;
-  const inp = e.target.closest('input[data-c]');
-  if (!inp) return;
+  const inp = e.target.closest('input[data-c], input[data-k], select[data-k]');
+  if (!inp || inp.type === 'checkbox') return;
   e.preventDefault();
-  const next = fields.querySelector(`input[data-c="${+inp.dataset.c + 1}"]`);
+  const c = +(inp.dataset.c ?? inp.dataset.k);
+  let next = null;
+  for (let x = c + 1; x < fieldCount() && !next; x++) next = fields.querySelector(`#ff${x}`);
   if (next) { next.focus({ preventScroll: true }); next.scrollIntoView({ block: 'center' }); } else inp.blur();
 });
 let lastFieldCol = null; // último campo usado en la Ficha (para volver a la tabla en esa columna)
 fields.addEventListener('focusin', (e) => {
-  const c = e.target.dataset?.c;
+  const c = e.target.dataset?.c ?? e.target.dataset?.k;
   if (c != null) lastFieldCol = +c;
   if (e.target.dataset?.fx && !isRO()) snack(`Es una fórmula (${getCell(rec, +c)}): se cambia en la Grilla`);
 });
 const focusedField = () => {
   const a = document.activeElement;
-  return a && a.closest && a.closest('#ficha-fields') && a.dataset.c != null ? +a.dataset.c : null;
+  const c = a && a.dataset && (a.dataset.c ?? a.dataset.k);
+  return a && a.closest && a.closest('#ficha-fields') && c != null ? +c : null;
 };
 function goRecord(r) {
   const fc = focusedField();
@@ -1893,7 +2143,10 @@ function applyView() {
     b.classList.toggle('on', on);
     b.setAttribute('aria-selected', on ? 'true' : 'false');
   });
-  if (f) { ficha.scrollTop = 0; renderFicha(sel.c < fieldCount() ? sel.c : null, true); }
+  if (f) {
+    ficha.scrollTop = 0; renderFicha(sel.c < fieldCount() ? sel.c : null, true);
+    if (fieldCount() && !isRO()) tipOnce('planillas-tip-tipos', 'Tocá el tipo de un campo (Texto, Número…) para elegirlo: Número, Fecha (con calendario), Sí/No o Lista de opciones.');
+  }
   else if (t) {
     render(); select(sel.r, sel.c);
     tipOnce('planillas-tip-grilla', 'Tocá dos veces una celda para escribir en ella. Mantené apretado y arrastrá para elegir varias.');
@@ -3007,6 +3260,7 @@ async function importFiles(list) {
           rows: Math.max(x.rows, MIN_ROWS), cols: Math.max(x.cols, MIN_COLS), view: 'reporte',
         });
         if (x.frz) f.frz = x.frz;
+        if (x.tipos) f.tipos = x.tipos;
         await addFile(f);
         created.push(f);
         big = Math.max(big, f.rows * f.cols);

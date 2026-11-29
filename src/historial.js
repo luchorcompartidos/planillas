@@ -1,7 +1,8 @@
 // Deshacer / Rehacer general (Etapa 2c-2, v0.0.19): pila propia de cambios por clave, para cualquier planilla
 // (con cuenta o solo en el dispositivo). Cada cambio guarda el valor de antes y el de después de cada clave tocada:
 //   c:A1 → texto de la celda, s:A1 → formato (JSON), w:3 → ancho de columna, h:3 → alto de fila,
-//   m:rows / m:cols → tamaño de la grilla, m:frz → inmovilizado (JSON), m:vista → ajustes del Reporte (JSON, solo
+//   m:rows / m:cols → tamaño de la grilla, m:frz → inmovilizado (JSON), m:tipos → tipos de columna (JSON, v0.0.24),
+//   m:vista → ajustes del Reporte (JSON, solo
 //   cuando cambian dentro de una operación grande, por ejemplo insertar una columna).
 // Deshacer pone el valor de antes solo si la clave todavía tiene el de después: lo que cambió otra persona u otro
 // dispositivo después (llega por la nube) queda como está y se cuenta como «salteado».
@@ -9,6 +10,7 @@
 
 const J = (x) => (x === undefined || x === null ? null : JSON.stringify(x));
 const FRZ0 = '{"r":0,"c":0}';
+const TIP0 = '{}'; // sin tipos de columna (v0.0.24): sin clave y {} cuentan igual
 
 const norm = (v) => (v === undefined || v === null || v === '' ? null : v);
 function nonEmpty(o) { const out = {}; for (const k in o || {}) if (norm(o[k]) != null) out[k] = o[k]; return out; }
@@ -24,7 +26,7 @@ export function takeBase(sheet) {
   return {
     c, s, sr, w, h,
     n: { c: countOf(c), s: countOf(s), w: countOf(w), h: countOf(h) },
-    m: { rows: sheet.rows, cols: sheet.cols, frz: J(sheet.frz) || FRZ0, vista: J(sheet.vista) },
+    m: { rows: sheet.rows, cols: sheet.cols, frz: J(sheet.frz) || FRZ0, tipos: J(sheet.tipos) || TIP0, vista: J(sheet.vista) },
   };
 }
 
@@ -40,6 +42,7 @@ export function current(sheet, kind, k) {
   if (kind === 'm') {
     if (k === 'rows' || k === 'cols') return sheet[k];
     if (k === 'frz') return J(sheet.frz) || FRZ0;
+    if (k === 'tipos') return J(sheet.tipos) || TIP0;
     return J(sheet.vista);
   }
   const v = curMap(sheet, kind)[k];
@@ -50,6 +53,7 @@ function put(sheet, kind, k, v) {
   if (kind === 'm') {
     if (k === 'rows' || k === 'cols') sheet[k] = v;
     else if (k === 'frz') sheet.frz = JSON.parse(v || FRZ0);
+    else if (k === 'tipos') sheet.tipos = JSON.parse(v || TIP0);
     else if (v == null) delete sheet.vista; else sheet.vista = JSON.parse(v);
     return;
   }
@@ -83,7 +87,7 @@ export function diff(base, sheet, { vista = false } = {}) {
   scan('s', styles, (k) => { const st = styles[k]; return !st ? null : st === base.sr[k] ? base.s[k] : JSON.stringify(st); });
   scan('w', colW, (k) => norm(colW[k]));
   scan('h', rowH, (k) => norm(rowH[k]));
-  for (const k of ['rows', 'cols', 'frz', 'vista']) {
+  for (const k of ['rows', 'cols', 'frz', 'tipos', 'vista']) {
     if (k === 'vista' && !vista) continue;
     const b = current(sheet, 'm', k);
     if (base.m[k] !== b) out.push(['m', k, base.m[k], b]);

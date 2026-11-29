@@ -4,8 +4,10 @@
 //   cells:  { "A1": "texto" },                 lo que se ve (números con punto o coma, fechas dd/mm/aaaa)
 //   styles: { "A1": { b, i, u, s, fc, bg, fn, fs, ha, va, wr, bd: { t, r, b, l: { st, c } }, nf } },
 //   colW:   { 0: ancho en caracteres de Excel },  rowH: { 0: alto en puntos },
-//   frz:    { r, c } filas y columnas inmovilizadas (v0.0.15; se lee y se escribe en views de la hoja) }
-import { parseRef, ref, toNumber, toDate } from './refs.js';
+//   frz:    { r, c } filas y columnas inmovilizadas (v0.0.15; se lee y se escribe en views de la hoja),
+//   tipos:  { "2": { t, o } } tipo de cada columna para la Ficha (v0.0.24; va y viene como «validación de datos»:
+//           lista y Sí/No = lista desplegable, número = decimal, fecha = fecha; ver validationsOf / readTipos) }
+import { parseRef, ref, toNumber, toDate, colName } from './refs.js';
 import { translateFormula, isFormula, makeCalc, exportResult, valueText, autoNf, dateLook } from './formulas.js';
 import { isDateNf, formatNumber } from './formato.js';
 
@@ -159,7 +161,7 @@ export function lostMessages(lost) {
   add(lost.images, '1 imagen: no se importa.', '# imágenes: no se importan.');
   add(lost.tables, 'Formato de "tabla" de Excel (franjas y filtros): no se importa; los datos sí.', 'Formato de "tabla" de Excel (franjas y filtros): no se importa; los datos sí.');
   add(lost.condFormats, 'Formato condicional: no se importa.', 'Formato condicional (# reglas): no se importa.');
-  add(lost.validations, 'Validación de datos (listas desplegables): no se importa.', 'Validación de datos (listas desplegables): no se importa.');
+  add(lost.validations, 'Validación de datos: las listas, números y fechas de una columna pasan a ser el tipo del campo (Ficha); el resto no se importa.', 'Validación de datos: las listas, números y fechas de una columna pasan a ser el tipo del campo (Ficha); el resto no se importa.');
   add(lost.notes, '1 comentario: no se importa.', '# comentarios: no se importan.');
   add(lost.notesAny, 'Comentarios: no se importan.', '');
   add(lost.links, '1 hipervínculo: queda solo el texto.', '# hipervínculos: queda solo el texto.');
@@ -284,7 +286,10 @@ function readSheet(ws, name, lost) {
   lost.merges += Object.keys(ws._merges || {}).length;
   try { lost.images += ws.getImages().length; } catch { /* sin imágenes */ }
   lost.condFormats += (ws.conditionalFormattings || []).length;
-  if (Object.keys(ws.dataValidations?.model || {}).length) lost.validations++;
+  // Validación de datos (v0.0.24): la de una columna (desde la fila 2) pasa a ser el tipo del campo; la que no, se pierde
+  const tv = readTipos(ws);
+  if (tv.tipos) file.tipos = tv.tipos;
+  if (tv.lost) lost.validations++;
   // Filas y columnas inmovilizadas (v0.0.15): xSplit = columnas, ySplit = filas
   const fv = (ws.views || []).find((v) => v && v.state === 'frozen');
   if (fv) {
@@ -294,6 +299,85 @@ function readSheet(ws, name, lost) {
   file.rows = mr + 1;
   file.cols = mc + 1;
   return file;
+}
+
+// Tipos de columna desde la validación de datos de la hoja. ExcelJS deja una entrada por celda (el mismo objeto para
+// todo un rango): se cuenta por columna, desde la fila 2, y gana la validación más usada de cada columna.
+const BOOLS = [['sí', 'no'], ['si', 'no'], ['verdadero', 'falso'], ['true', 'false']];
+export function readTipos(ws) {
+  const model = (ws.dataValidations && ws.dataValidations.model) || {};
+  const byCol = new Map(); let any = false;
+  for (const [addr, dv] of Object.entries(model)) {
+    if (!dv) continue;
+    any = true;
+    const p = parseRef(addr.replace(/\$/g, ''));
+    if (!p || p.r < 1 || p.c >= MAX_COLS) continue;
+    let m = byCol.get(p.c);
+    if (!m) { m = new Map(); byCol.set(p.c, m); }
+    m.set(dv, (m.get(dv) || 0) + 1);
+  }
+  const tipos = {}; let lost = false;
+  for (const [c, m] of byCol) {
+    const dv = [...m.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    const t = tipoFromDv(dv, ws);
+    if (t) tipos[c] = t; else lost = true;
+  }
+  if (any && !byCol.size) lost = true;
+  return { tipos: Object.keys(tipos).length ? tipos : null, lost };
+}
+function tipoFromDv(dv, ws) {
+  if (dv.type === 'decimal' || dv.type === 'whole') return { t: 'n' };
+  if (dv.type === 'date') return { t: 'd' };
+  if (dv.type !== 'list' || !dv.formulae || dv.formulae[0] == null) return null;
+  const f = String(dv.formulae[0]).trim().replace(/^=/, '');
+  let o = null;
+  if (/^".*"$/s.test(f)) o = f.slice(1, -1).split(',');
+  else {
+    // Rango de la misma hoja ($H$2:$H$9): sus valores
+    const m = /^(?:(?:'([^']+)'|([^!]+))!)?\$?([A-Z]{1,3})\$?(\d+)(?::\$?([A-Z]{1,3})\$?(\d+))?$/i.exec(f);
+    if (!m || ((m[1] || m[2]) && (m[1] || m[2]) !== ws.name)) return null;
+    const a = parseRef(`${m[3]}${m[4]}`); const b = parseRef(`${m[5] || m[3]}${m[6] || m[4]}`);
+    if (!a || !b || (b.r - a.r + 1) * (b.c - a.c + 1) > 500) return null;
+    o = [];
+    for (let r = a.r; r <= b.r; r++) for (let c = a.c; c <= b.c; c++) { const v = ws.getCell(r + 1, c + 1).text; if (v != null) o.push(String(v)); }
+  }
+  const seen = new Set();
+  o = o.map((x) => x.trim()).filter((x) => x && !seen.has(x.toLowerCase()) && seen.add(x.toLowerCase())).slice(0, 200);
+  if (!o.length) return null;
+  const low = o.map((x) => x.toLowerCase());
+  if (o.length === 2 && BOOLS.some(([y, n]) => low[0] === y && low[1] === n)) return { t: 'b' };
+  return { t: 'l', o };
+}
+// Validación de datos de cada columna con tipo, desde la fila de los registros hasta un poco más allá de los datos.
+// Avisa sin bloquear (errorStyle «warning»), como la Ficha. Una lista que Excel no acepta escrita en la regla (una opción
+// con coma o comillas, o más de 255 letras en total) queda afuera.
+export function validationsOf(file) {
+  const out = [];
+  const tipos = file.tipos || {};
+  const H = file.vista && file.vista.niveles >= 2 && file.vista.niveles <= 5 ? Math.floor(file.vista.niveles) : 1;
+  let mr = -1;
+  for (const k of Object.keys(file.cells || {})) { const p = parseRef(k); if (p && p.r > mr) mr = p.r; }
+  const end = Math.min(MAX_ROWS, Math.max(1000, mr + 1 + 200));
+  for (const [ck, t] of Object.entries(tipos)) {
+    const c = +ck;
+    if (!t || !(c >= 0) || t.t === 't') continue;
+    const range = `${colName(c)}${H + 1}:${colName(c)}${end}`;
+    const warn = { allowBlank: true, showErrorMessage: true, errorStyle: 'warning' };
+    if (t.t === 'n') out.push([range, { type: 'decimal', operator: 'between', formulae: [-999999999999999, 999999999999999], ...warn, error: 'No es un número' }]);
+    else if (t.t === 'd') out.push([range, { type: 'date', operator: 'between', formulae: [new Date(Date.UTC(1900, 0, 1)), new Date(Date.UTC(9999, 11, 31))], ...warn, error: 'No es una fecha' }]);
+    else if (t.t === 'b' || t.t === 'l') {
+      let o = t.o || [];
+      if (t.t === 'b') {
+        let w = ['Sí', 'No'];
+        for (let r = H; r <= mr; r++) { const v = String(file.cells[ref(r, c)] || '').trim(); if (/^(verdadero|falso)$/i.test(v)) { w = ['VERDADERO', 'FALSO']; break; } }
+        o = w;
+      }
+      const lit = o.join(',');
+      if (!o.length || o.some((x) => /[,"]/.test(x)) || lit.length > 255) continue;
+      out.push([range, { type: 'list', formulae: [`"${lit}"`], ...warn, error: 'No está en la lista' }]);
+    }
+  }
+  return out;
 }
 
 /* ---------- Exportar a .xlsx ---------- */
@@ -363,6 +447,7 @@ export async function toXlsx(file) {
       cell.border = border;
     }
   }
+  for (const [range, dv] of validationsOf(file)) ws.dataValidations.add(range, dv);
   const fz = file.frz || {};
   if (fz.r > 0 || fz.c > 0) {
     const xs = Math.max(0, fz.c | 0); const ys = Math.max(0, fz.r | 0);

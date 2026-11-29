@@ -4,7 +4,8 @@
 // documento Yjs con los mismos datos, celda por celda:
 //   'cells'  { "A1": "texto" }            'styles' { "A1": JSON del formato (b, i, fc, bg, …) }
 //   'colW'   { "0": ancho en caracteres } 'rowH'   { "0": alto en puntos }
-//   'm'      { name, created, updated, rows, cols, vista (JSON), frz (JSON: filas/columnas inmovilizadas, v0.0.15) }
+//   'm'      { name, created, updated, rows, cols, vista (JSON), frz (JSON: filas/columnas inmovilizadas, v0.0.15),
+//              tipos (JSON: tipo de cada columna para la Ficha, v0.0.24; {} = ninguno, así sacarlos también se sincroniza) }
 // La vista (Reporte / Ficha / Grilla) no va: es de cada dispositivo.
 // Yjs fusiona los cambios de varios dispositivos sin importar el orden: si dos personas cambian celdas distintas, quedan
 // las dos; si cambian la misma, queda una de las dos (la misma en todos los dispositivos). El formato de una celda se
@@ -24,10 +25,10 @@ export const stateBytes = (ydoc) => Y.encodeStateAsUpdate(ydoc);
 
 const enc = { cells: (v) => String(v), styles: (v) => JSON.stringify(v), colW: (v) => Number(v), rowH: (v) => Number(v) };
 const dec = { cells: (v) => v, styles: (v) => { try { return JSON.parse(v); } catch { return {}; } }, colW: (v) => v, rowH: (v) => v };
-const JSON_META = new Set(['vista', 'frz']);
+const JSON_META = new Set(['vista', 'frz', 'tipos']);
 const metaVal = (file, k) => (JSON_META.has(k) ? (file[k] == null ? undefined : JSON.stringify(file[k])) : file[k]);
 // frz = { r, c } (cuántas filas y columnas quedan fijas; { r: 0, c: 0 } = «Movilizar», así sacarlo también se sincroniza)
-const META = ['name', 'created', 'updated', 'rows', 'cols', 'vista', 'frz'];
+const META = ['name', 'created', 'updated', 'rows', 'cols', 'vista', 'frz', 'tipos'];
 
 // Pasa al documento lo que cambió en el archivo. prev = el archivo anterior de main.js (si se sabe): solo se toman las
 // claves que main.js cambió desde entonces, así un archivo viejo de main.js (que todavía no recargó lo que llegó de
@@ -80,6 +81,8 @@ export function toFile(ydoc) {
   if (vista) { try { out.vista = JSON.parse(vista); } catch { /* nada */ } }
   const frz = m.get('frz');
   if (frz) { try { out.frz = JSON.parse(frz); } catch { /* nada */ } }
+  const tipos = m.get('tipos');
+  if (tipos) { try { out.tipos = JSON.parse(tipos); } catch { /* nada */ } }
   // Filas y columnas: las guardadas, pero nunca menos que las que tienen datos (lo que llegó de otro dispositivo)
   let mr = -1; let mc = -1;
   for (const k of [...Object.keys(out.cells), ...Object.keys(out.styles)]) {
