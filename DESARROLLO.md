@@ -25,7 +25,7 @@
 - **Fuente** (6 + Automática, con respaldo en Android) y **tamaño** (8 a 36 pt) en el mismo panel.
 - **Tipo de cada columna para la Ficha** (`sheet.tipos`): tocar el tipo del campo (▾) o, en la Grilla, el menú de la columna → Automático, Texto, Número (teclado de números), Fecha (calendario), Sí/No (casilla), Lista de opciones (desplegable). No bloquea: avisa en amarillo. Sincronizado, con Deshacer, se corre al insertar columnas y va y viene con el `.xlsx` como **validación de datos** (listas desplegables en Excel y Sheets).
 - Pruebas nuevas: `pruebas/xlsx/tipos.mjs`, `pruebas/app/formato-3c1.mjs` y casos de tipos en `pruebas/y/hoja-y.mjs`; todas las anteriores siguen OK. Detalle: `DESARROLLO-TECNICO.md` (B, C, D y E, «3c-1»).
-- Este archivo se partió en dos (pedido del usuario): resumen acá y detalle en `DESARROLLO-TECNICO.md`.
+- Este archivo se partió en dos (pedido del usuario): resumen acá y detalle en `DESARROLLO-TECNICO.md`. `README.md` al día (tabla de versiones v0.0.11 a v0.0.24) y la plantilla del repo home cita a Planillas como ejemplo de la partición.
 
 ## 3. Próximos pasos
 1. **Usuario — probar** (paso a paso en `DESARROLLO-TECNICO.md`, sección A, con la misma numeración de antes):

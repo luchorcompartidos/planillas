@@ -1,10 +1,10 @@
 # Planillas
 
-Planillas tipo Excel pensadas primero para el celular: web + Android (Capacitor, un solo código) y, más adelante, Windows.
+Planillas tipo Excel pensadas primero para el celular: web + Android (Capacitor, un solo código) y Windows (la misma web instalada como app, PWA).
 
 - Web: https://luchorcompartidos.github.io/planillas/
 - APK: en [Releases](https://github.com/luchorcompartidos/planillas/releases) (un solo APK universal, Android 5.0 o más).
-- Estado y plan: [DESARROLLO.md](DESARROLLO.md).
+- Estado y plan: [DESARROLLO.md](DESARROLLO.md) (resumen) y [DESARROLLO-TECNICO.md](DESARROLLO-TECNICO.md) (detalle completo).
 
 | Versión | Contenido |
 |---|---|
@@ -18,4 +18,17 @@ Planillas tipo Excel pensadas primero para el celular: web + Android (Capacitor,
 | v0.0.8 | Etapa 1e: escribir en la celda misma, ancho de columnas y alto de filas (arrastrando o desde el menú), elegir rangos, copiar/cortar/pegar (también con Excel y Sheets) y editar desde el Reporte |
 | v0.0.9 | Etapa 2a: cuenta opcional con correo y contraseña (la misma de ANote...): iniciar sesión, crear cuenta con verificación del correo, olvidé mi contraseña, nombre visible, cambiar la contraseña y cerrar sesión. Las planillas siguen guardadas en el dispositivo (la nube llega en la 2b) |
 | v0.0.10 | Etapa 2b-1: con la sesión iniciada, las planillas se guardan en la nube (Firestore) y se ven en todos tus dispositivos, también sin conexión (los cambios se suben al volver). La primera vez pregunta si subir las planillas del dispositivo; Mis planillas separa "En tu cuenta" y "Solo en este dispositivo" (⋮ → Subir a mi cuenta); al cerrar sesión se quitan del dispositivo las de la cuenta. Reglas nuevas: `firestore-planillas.rules` |
+| v0.0.11 | Etapa 2b-2a: compartir planillas por invitación («Puede editar» / «Solo puede ver»), «Compartidas conmigo», modo solo lectura, cambiar permisos y salir de una compartida |
+| v0.0.12 | Etapa 2b-2b-1: compartir por link con pedido de acceso («Copiar link» / «Enviar link…»; el dueño da acceso o rechaza) |
+| v0.0.13 | Etapa 2b-2b-2: el link de una planilla abre la app de Android (App Links) |
+| v0.0.14 | Etapa 2c-1: los cambios de varios dispositivos o personas se fusionan celda por celda (Yjs) |
+| v0.0.15 | Etapa 3a: alineación de celdas y ajustar texto, inmovilizar filas y columnas, zoom de la Grilla y del Reporte |
+| v0.0.16 | Etapa 3b: Reporte con ancho de columnas, valor completo y encabezado de varias filas; tipo de dato de cada campo en la Ficha |
 | v0.0.17 | Grilla: «Inmovilizar la fila 1 y la columna A» juntas desde el menú de cualquier celda (también parado en A1, donde no aparece «Inmovilizar hasta…») |
+| v0.0.18 | Etapa 4a: fórmulas en castellano (motor propio, botón «fx», ida y vuelta con Excel), formatos de número/fecha/moneda y panel «Formato de celda» |
+| v0.0.19 | Etapa 2c-2: Deshacer / Rehacer general (↶ ↷, Ctrl+Z / Ctrl+Y) |
+| v0.0.20 | Inicio de sesión con Google (web y Android) |
+| v0.0.21 | Windows: instalar como app (PWA) desde Edge o Chrome, con atajos del ícono y de teclado |
+| v0.0.22 | Más fórmulas: SUMAR.SI, CONTAR.SI, PROMEDIO.SI (y .CONJUNTO), BUSCARV, BUSCARX, COINCIDIR, INDICE, fechas, CONCAT, UNIRCADENAS |
+| v0.0.23 | Tocar celdas para armar la fórmula, cuadradito para rellenar con series, Rellenar hacia abajo / a la derecha y cortar/pegar que corre las referencias |
+| v0.0.24 | Bordes, fuente y tamaño de letra editables; tipo de cada campo en la Ficha (número, fecha con calendario, Sí/No, lista de opciones), con el .xlsx como validación de datos |
