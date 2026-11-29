@@ -152,6 +152,10 @@ export function makeHistory() {
   return {
     of,
     drop(id) { per.delete(id); },
+    // Historiales de un archivo: el de la primera hoja (id) y los de las demás (id#hoja) (v0.0.31)
+    ofFile(id) { const out = []; for (const [k, h] of per) if (k === id || k.startsWith(`${id}#`)) out.push(h); return out; },
+    // Intercambia dos historiales (v0.0.31: borrar la primera hoja guardada, que toma el lugar de la siguiente)
+    swap(a, b) { const x = per.get(a); const y = per.get(b); if (y) per.set(a, y); else per.delete(a); if (x) per.set(b, x); else per.delete(b); },
     // Suma un cambio. Escribir de a una letra en el mismo campo (Ficha) dentro de 1,5 s se junta con el anterior.
     push(id, ch, label, { join = true, now = Date.now() } = {}) {
       if (!ch.length) return null;

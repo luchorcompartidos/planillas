@@ -71,6 +71,17 @@ sync(A, B);
 const gA = HY.toFile(A);
 check('borrada en A: no vuelve aunque B escribió en ella', gA.hojas.length === 1 && gA.hojas[0].id === 'h3' && canon(gA) === canon(HY.toFile(B)));
 check('sameContent con una hoja de menos → distinto', !HY.sameContent(A, mA));
+// Deshacer el borrado en A (v0.0.31): la hoja vuelve con el mismo id y su contenido, y llega a B
+{
+  const a3 = clone(gA); a3.hojas.unshift(clone(mA.hojas.find((h) => h.id === 'h2')));
+  HY.applyFile(A, a3, gA);
+  sync(A, B);
+  const gB = HY.toFile(B); const h2 = gB.hojas.find((h) => h.id === 'h2');
+  check('deshacer borrar (misma id): vuelve en los dos con su contenido', !!h2 && h2.cells.D4 === 'de A' && canon(HY.toFile(A)) === canon(gB), canon(gB.hojas.map((h) => h.id)));
+  // y se vuelve a borrar (rehacer) para seguir como antes
+  HY.applyFile(A, gA, HY.toFile(A)); sync(A, B);
+  check('rehacer borrar: se va otra vez de los dos', HY.toFile(B).hojas.length === 1);
+}
 
 // Un main.js viejo (copia sin la hoja h3 que llegó de B) no la borra: prev = la misma copia vieja
 const viejo = clone(a2); viejo.hojas = []; viejo.cells.A2 = 'cambio';

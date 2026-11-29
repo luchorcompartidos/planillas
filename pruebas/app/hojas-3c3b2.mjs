@@ -105,7 +105,7 @@ check('Duplicar: «Hoja2 (2)» a la derecha, mostrándose', (await A.tabs()) ===
 await A.tab('Hoja2 (2)'); await A.menuItem('← Mover'); await wait(250);
 await A.tab('Hoja2 (2)'); await A.menuItem('← Mover'); await wait(250);
 check('Mover a la izquierda (2 veces)', (await A.tabs()) === '[Hoja2 (2)] Mis datos Hoja2', await A.tabs());
-await A.shot('2-movida');
+await A.shot("2-movida"); await wait(600); // v0.0.31: con 250 ms la recarga a veces perdía el último movimiento (tiempos de la prueba)
 await P.reload({ waitUntil: 'networkidle0' }); await P.waitForSelector('.vb.on'); await wait(600);
 check('recargar: el orden queda', (await A.tabs()) === '[Hoja2 (2)] Mis datos Hoja2', await A.tabs());
 let f = await A.file();

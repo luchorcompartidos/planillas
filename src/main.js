@@ -59,6 +59,7 @@ import { initCuenta, cuentaUser, nubeInfo, nubeAdopt, nubeIsAccount, nubeMod, op
 import { importAny, ImportError, toXlsx, toCsv, safeName, toNumber, toDate } from './transfer.js';
 import {
   toWork, toStored, hojasOf, countHojas, checkName, nextName as nextHojaName, nextOrder, H0, NAME0, HF, hojasData, dupName, ordersOf,
+  applyBook, applyCells,
 } from './hojas.js';
 import {
   listFiles, getFile, putFile, deleteFile, newId, savePending, clearPending, recoverPending, storageKind,
@@ -120,6 +121,7 @@ let inm = {};
 
 // Clave de la hoja que se ve (la primera: el id de la planilla, como antes de la v0.0.27)
 const hkey = () => (!sheet ? null : sheet.ha && sheet.ha !== H0 ? `${sheet.id}#${sheet.ha}` : sheet.id);
+const bkey = () => (!sheet ? null : `${sheet.id}@hojas`); // Deshacer de las hojas del archivo (v0.0.31)
 const getCell = (r, c) => sheet.cells[ref(r, c)] || '';
 function setCell(r, c, v) {
   const k = ref(r, c);
@@ -140,14 +142,26 @@ function calcNow() {
 }
 // Nombre de la hoja que se ve y fórmulas de las demás hojas (v0.0.28: insertar/borrar, mover, renombrar, borrar hoja)
 const hojaName = () => (sheet && sheet.hojas ? (hojasOf(sheet).find((h) => h.id === sheet.ha) || {}).n : null) || NAME0;
+// Cada cambio queda anotado en xLog (v0.0.31) para que el Deshacer de ese paso también lo vuelva atrás (histRecord / bookDo)
+let xLog = [];
+const xTake = () => { const x = xLog; xLog = []; return x; };
 function otherFormulas(fn) {
   let n = 0;
   for (const h of (sheet && sheet.hojas) || []) {
     if (h.id === sheet.ha || !h.cells) continue;
-    for (const [k, v] of Object.entries(h.cells)) if (isFormula(v)) { const nv = fn(v); if (nv !== v) { h.cells[k] = nv; n++; } }
+    for (const [k, v] of Object.entries(h.cells)) if (isFormula(v)) { const nv = fn(v); if (nv !== v) { h.cells[k] = nv; n++; xLog.push({ t: 'cell', id: h.id, k, b: v, a: nv }); } }
   }
   return n;
 }
+// Las fórmulas de la hoja que se ve y las de las demás (renombrar o borrar una hoja): devuelve los pasos para el Deshacer
+function fixAllFormulas(fn) {
+  const ops = [];
+  for (const [k, v] of Object.entries(sheet.cells)) if (isFormula(v)) { const nv = fn(v); if (nv !== v) { sheet.cells[k] = nv; ops.push({ t: 'cell', id: sheet.ha || H0, k, b: v, a: nv }); } }
+  otherFormulas(fn);
+  return ops.concat(xTake());
+}
+// Celdas de otra hoja (no la que se ve) en memoria, para aplicar pasos 'cell'
+const otherCells = (id) => { const h = (sheet.hojas || []).find((x) => x.id === id && x.id !== sheet.ha); if (!h) return null; if (!h.cells) h.cells = {}; return h.cells; };
 const resultAt = (r, c) => calcNow().get(ref(r, c));
 // Valor «lógico» como texto (Reporte, Ficha, buscador, totales): lo escrito o el resultado de la fórmula, sin formato
 function val(r, c) { const raw = getCell(r, c); return isFormula(raw) ? valueText(resultAt(r, c)) : raw; }
@@ -260,6 +274,10 @@ function histRecord(label, opts = {}) {
   if (!label && ch.length && ch.every((x) => x[0] === 'm' && (x[1] === 'rows' || x[1] === 'cols') && x[3] > x[2])) { paintUndo(); return null; }
   histAdvance(hBase, ch, sheet);
   const e = ch.length ? hist.push(hkey(), ch, label) : null;
+  // Fórmulas de otras hojas que corrió este paso (insertar/borrar, cortar/pegar): van con él (v0.0.31)
+  const x = xTake();
+  if (e && x.length) e.x = (e.x || []).concat(x);
+  if (e) hist.of(bkey()).redo = []; // un cambio nuevo: lo deshecho de las hojas ya no se rehace
   if (e && snackUndoN != null && snackUndoN !== e.n) { hideSnack(); snackUndoN = null; }
   paintUndo();
   return e;
@@ -287,12 +305,20 @@ function stepHist(back) {
   // Escribiendo en una celda: Deshacer primero descarta lo escrito (como Excel)
   if (editing) { const typed = formula.value !== original; cancel(); if (typed && back) return; }
   histRecord();
+  const nx = nextStep(back);
+  if (nx && nx.book) { stepBook(back, nx.h); return; }
   const h = hist.of(hkey());
   const from = back ? h.undo : h.redo;
   const e = from.pop();
-  if (!e) { snack(back ? 'No hay nada para deshacer' : 'No hay nada para rehacer'); paintUndo(); return; }
+  if (!e) {
+    // Hay algo de las hojas, pero después se hizo algo en otra hoja: primero eso (v0.0.31)
+    const hb = hist.of(bkey()); const lb = back ? hb.undo : hb.redo; const eb = lb[lb.length - 1];
+    snack(eb ? `Para ${back ? 'deshacer' : 'rehacer'} «${eb.label}», primero ${back ? 'deshacé' : 'rehacé'} lo de las otras hojas` : back ? 'No hay nada para deshacer' : 'No hay nada para rehacer');
+    paintUndo(); return;
+  }
   const what = e.label || autoLabel(e.ch);
-  const { done, skipped } = histApply(sheet, e.ch, back);
+  let { done, skipped } = histApply(sheet, e.ch, back);
+  if (e.x) { const r = applyCells(otherCells, e.x, back); done += r.done; skipped += r.skipped; }
   hBase = takeBase(sheet); hId = hkey();
   if (!done) {
     paintUndo();
@@ -318,14 +344,29 @@ function stepHist(back) {
   snackUndoN = -1;
   paintUndo();
 }
+// Lo próximo para deshacer (back) o rehacer: de la hoja que se ve o de las hojas (agregar, renombrar…; v0.0.31). Lo de
+// las hojas solo cuando es lo más nuevo de todo el archivo (al rehacer, lo más viejo de lo deshecho): así ↶ en una hoja
+// sigue deshaciendo lo de esa hoja, y una hoja agregada se deshace recién cuando no queda nada escrito en ella después.
+// Las entradas van numeradas en el orden en que se hicieron (n).
+function nextStep(back) {
+  if (!sheet) return null;
+  const a = hist.of(hkey()); const b = hist.of(bkey());
+  const top = (h) => { const l = back ? h.undo : h.redo; return l[l.length - 1]; };
+  const ea = top(a); const eb = top(b);
+  if (eb && hist.ofFile(sheet.id).every((h) => { const x = top(h); return !x || (back ? eb.n > x.n : eb.n < x.n); })) return { e: eb, book: true, h: b };
+  return ea ? { e: ea, book: false, h: a } : null;
+}
 function paintUndo() {
   const u = $('btn-undo'); const r = $('btn-redo');
   if (!u || !r) return;
-  const h = sheet ? hist.of(hkey()) : { undo: [], redo: [] };
-  const lu = h.undo[h.undo.length - 1]; const lr = h.redo[h.redo.length - 1];
-  u.disabled = !lu && !hQueued; r.disabled = !lr;
-  u.title = lu ? `Deshacer: ${lu.label || autoLabel(lu.ch)} (Ctrl+Z)` : 'Deshacer (Ctrl+Z)';
-  r.title = lr ? `Rehacer: ${lr.label || autoLabel(lr.ch)} (Ctrl+Y)` : 'Rehacer (Ctrl+Y)';
+  const nu = nextStep(true); const nr = nextStep(false);
+  const lu = nu && nu.e; const lr = nr && nr.e;
+  // Algo de las hojas que espera a lo hecho después en otra hoja: el botón queda activo y, al tocarlo, lo explica
+  const hb = sheet ? hist.of(bkey()) : { undo: [], redo: [] };
+  const wu = !lu && hb.undo[hb.undo.length - 1]; const wr = !lr && hb.redo[hb.redo.length - 1];
+  u.disabled = !lu && !hQueued && !wu; r.disabled = !lr && !wr;
+  u.title = lu ? `Deshacer: ${lu.label || autoLabel(lu.ch)} (Ctrl+Z)` : wu ? `Deshacer: primero lo de las otras hojas (Ctrl+Z)` : 'Deshacer (Ctrl+Z)';
+  r.title = lr ? `Rehacer: ${lr.label || autoLabel(lr.ch)} (Ctrl+Y)` : wr ? `Rehacer: primero lo de las otras hojas (Ctrl+Y)` : 'Rehacer (Ctrl+Y)';
 }
 // Ctrl+Z / Ctrl+Y (y Ctrl+Mayús+Z). Escribiendo en un campo, lo maneja el campo (deshace las letras).
 document.addEventListener('keydown', (e) => {
@@ -4038,17 +4079,71 @@ function stepHoja(d) {
   const i = list.findIndex((h) => h.id === sheet.ha) + d;
   if (i >= 0 && i < list.length) goHoja(list[i].id);
 }
-function addHoja() {
-  if (!sheet) return;
-  if (isRO()) { roNotice(); return; }
+// ---------- Deshacer de las hojas (v0.0.31) ----------
+// Agregar, duplicar, renombrar, mover y borrar hojas van a una pila del archivo (bkey(), aparte de la de cada hoja), con
+// los pasos de hojas.js (applyBook). ↶ toma lo más nuevo entre esa pila y la de la hoja que se ve (nextStep), así una
+// hoja recién agregada se deshace aunque se esté viendo otra. Las fórmulas que cambian (renombrar, borrar: #¡REF!) van
+// en el mismo paso. Al deshacer o rehacer se va a la hoja de la operación (como Excel).
+// bookDo: hace la operación (ops, aplicadas hacia adelante sobre el archivo guardado), muestra la hoja «target» y anota
+// el paso; post() cambia las fórmulas después (con la hoja ya a la vista) y devuelve sus pasos.
+function bookDo(label, ops, target, { post = null, msg = label, focus = null } = {}) {
+  if (!sheet) return null;
+  if (isRO()) { roNotice(); return null; }
   commit();
   histRecord();
+  xTake();
+  const from = sheet.ha || H0;
+  const fid = sheet.id;
+  const st = toStored(sheet);
+  applyBook(st, ops, false);
+  const d0 = ops.find((o) => o.t === 'del0');
+  if (d0) hist.swap(fid, `${fid}#${d0.nx}`);
+  sheet = normalize(st, target);
+  setHojaPref();
+  if (post) ops.push(...post());
+  const e = hist.push(bkey(), ops, label, { join: false });
+  e.go = { u: focus || from, r: sheet.ha || H0 };
+  for (const h of hist.ofFile(fid)) h.redo = []; // algo nuevo: lo deshecho ya no se rehace
+  save(); hQueued = false; clearTimeout(hTimer);
+  if ((sheet.ha || H0) === from && !d0) { histReset(); paintHojas(true); refresh(); } else enterSheet();
+  snack(msg, 'Deshacer', () => stepHist(true));
+  snackUndoN = e.n;
+  paintUndo();
+  return e;
+}
+function stepBook(back, h) {
+  const e = (back ? h.undo : h.redo).pop();
+  if (!e) return;
+  const fid = sheet.id; const from = sheet.ha || H0;
+  const st = toStored(sheet);
+  const { done, skipped } = applyBook(st, e.ch, back);
+  if (!done) {
+    paintUndo();
+    snack(skipped ? `No se pudo ${back ? 'deshacer' : 'rehacer'} «${e.label}»: eso cambió después en otro dispositivo o por otra persona` : `Ya estaba así: «${e.label}»`);
+    return;
+  }
+  (back ? h.redo : h.undo).push(e);
+  const d0 = e.ch.find((o) => o.t === 'del0');
+  if (d0) hist.swap(fid, `${fid}#${d0.nx}`);
+  const want = back ? e.go && e.go.u : e.go && e.go.r;
+  const list = hojasOf(st);
+  const target = !multiOn() ? null : list.some((x) => x.id === want) ? want : list.some((x) => x.id === from) ? from : null;
+  sheet = normalize(st, target);
+  setHojaPref();
+  save(); hQueued = false; clearTimeout(hTimer);
+  if ((sheet.ha || H0) === from && !d0) { histReset(); paintHojas(true); refresh(); } else enterSheet();
+  let msg = `${back ? 'Deshecho' : 'Rehecho'}: ${e.label}`;
+  if (skipped) msg += ` (${skipped === 1 ? '1 cambio quedó' : `${skipped} cambios quedaron`} como está${skipped === 1 ? '' : 'n'}: ${skipped === 1 ? 'cambió' : 'cambiaron'} después en otro lado)`;
+  snack(msg, back ? 'Rehacer' : 'Deshacer', () => stepHist(!back));
+  snackUndoN = -1;
+  paintUndo();
+}
+const blankHoja = (n, o) => ({ n, o, rows: MIN_ROWS, cols: MIN_COLS, cells: {}, styles: {}, colW: {}, rowH: {}, view: 'tabla' });
+function addHoja() {
+  if (!sheet) return;
   const list = hojasOf(sheet);
   const id = newId(); const n = nextHojaName(list);
-  sheet.hojas.push({ id, n, o: nextOrder(list), rows: MIN_ROWS, cols: MIN_COLS, cells: {}, styles: {}, colW: {}, rowH: {}, view: 'tabla' });
-  save();
-  goHoja(id);
-  snack(`Hoja nueva: «${n}» (tocala para renombrarla)`);
+  bookDo(`Hoja nueva «${n}»`, [{ t: 'add', id, d: blankHoja(n, nextOrder(list)) }], id, { msg: `Hoja nueva: «${n}» (tocala para renombrarla)` });
 }
 async function renameHoja(id) {
   if (isRO()) { roNotice(); return; }
@@ -4057,21 +4152,19 @@ async function renameHoja(id) {
   for (;;) {
     const name = await ask({ title: 'Renombrar hoja', text, input, ok: 'Guardar' });
     if (name == null || !sheet) return;
-    const h = sheet.hojas.find((x) => x.id === id);
+    const h = hojasOf(sheet).find((x) => x.id === id);
     if (!h) return;
     const r = checkName(hojasOf(sheet), name, id);
     if (r.error) { text = r.error; input = name; continue; }
     if (r.name === h.n) return;
     const old = h.n;
-    h.n = r.name;
-    // Las fórmulas que la nombran (=Vieja!A1) pasan al nombre nuevo, en todas las hojas (v0.0.28, como Excel)
     let nf = 0;
-    for (const [k, v] of Object.entries(sheet.cells)) if (isFormula(v)) { const nv = renameSheetRefs(v, old, r.name); if (nv !== v) { sheet.cells[k] = nv; nf++; } }
-    nf += otherFormulas((v) => renameSheetRefs(v, old, r.name));
-    save();
-    paintHojas();
-    if (nf && view === 'tabla') repaintFormulas();
-    snack(`Hoja renombrada: «${r.name}»${nf ? ` (${nf === 1 ? 'se cambió 1 fórmula que la usa' : `se cambiaron ${nf} fórmulas que la usan`})` : ''}`);
+    // Las fórmulas que la nombran (=Vieja!A1) pasan al nombre nuevo, en todas las hojas (v0.0.28, como Excel)
+    bookDo(`Renombrar hoja «${old}» → «${r.name}»`, [{ t: 'meta', id, f: 'n', b: old, a: r.name }], sheet.ha, {
+      post: () => { const x = fixAllFormulas((v) => renameSheetRefs(v, old, r.name)); nf = x.length; return x; },
+      msg: `Hoja renombrada: «${r.name}»`,
+    });
+    if (nf) snack(`Hoja renombrada: «${r.name}» (${nf === 1 ? 'se cambió 1 fórmula que la usa' : `se cambiaron ${nf} fórmulas que la usan`})`, 'Deshacer', () => stepHist(true));
     return;
   }
 }
@@ -4085,75 +4178,55 @@ async function deleteHoja(id) {
   const n = Object.keys((id === sheet.ha ? sheet : sheet.hojas.find((x) => x.id === id) || {}).cells || {}).length;
   const ok = await ask({
     title: 'Borrar hoja',
-    text: `¿Borrar la hoja «${h.n}»${n === 1 ? ' con su celda con datos' : n ? ` con sus ${n} celdas con datos` : ''}? No se puede deshacer.`,
+    text: `¿Borrar la hoja «${h.n}»${n === 1 ? ' con su celda con datos' : n ? ` con sus ${n} celdas con datos` : ''}? Se puede deshacer con ↶.`,
     ok: 'Borrar', danger: true,
   });
   if (!ok || !sheet) return;
-  commit();
-  histRecord();
-  const fid = sheet.id;
-  if (id === H0) {
-    // La primera hoja guardada (la de arriba del archivo) no puede faltar: la siguiente pasa a ocupar su lugar
-    const nx = list[i + 1] || list[i - 1];
-    goHoja(nx.id);
-    const z = sheet.hojas.find((x) => x.id === H0);
-    Object.keys(z).forEach((k) => delete z[k]);
-    Object.assign(z, { id: H0, n: nx.n, o: nx.o });
-    sheet.hojas = sheet.hojas.filter((x) => x.id !== nx.id);
-    sheet.ha = H0;
-    hist.drop(fid); hist.drop(`${fid}#${nx.id}`);
-  } else {
-    if (sheet.ha === id) goHoja((list[i + 1] || list[i - 1]).id);
-    sheet.hojas = sheet.hojas.filter((x) => x.id !== id);
-    hist.drop(`${fid}#${id}`);
-  }
-  // Lo que apuntaba a la hoja borrada pasa a #¡REF! (v0.0.28, como Excel)
+  const nx = list[i + 1] || list[i - 1];
+  // La primera hoja guardada (la de arriba del archivo) no puede faltar: la siguiente pasa a ocupar su lugar
+  const ops = id === H0 ? [{ t: 'del0', nx: nx.id }] : [{ t: 'del', id }];
+  const target = id === H0 ? (sheet.ha === H0 || sheet.ha === nx.id ? H0 : sheet.ha) : sheet.ha === id ? nx.id : sheet.ha;
   let nf = 0;
-  for (const [k, v] of Object.entries(sheet.cells)) if (isFormula(v)) { const nv = dropSheetRefs(v, h.n); if (nv !== v) { sheet.cells[k] = nv; nf++; } }
-  nf += otherFormulas((v) => dropSheetRefs(v, h.n));
-  save();
-  setHojaPref();
-  histReset();
-  loadZoom();
-  paintHojas(true);
-  if (nf && view === 'tabla') repaintFormulas(); else if (nf && view !== 'tabla') refresh();
-  snack(`Hoja borrada: «${h.n}»${nf ? ` (${nf === 1 ? '1 fórmula la usaba: quedó' : `${nf} fórmulas la usaban: quedaron`} con #¡REF!)` : ''}`);
+  // Lo que apuntaba a la hoja borrada pasa a #¡REF! (v0.0.28, como Excel)
+  bookDo(`Borrar hoja «${h.n}»`, ops, target, {
+    post: () => { const x = fixAllFormulas((v) => dropSheetRefs(v, h.n)); nf = x.length; return x; },
+    msg: `Hoja borrada: «${h.n}»`,
+    focus: id, // al deshacer se ve la hoja que vuelve
+  });
+  if (nf) snack(`Hoja borrada: «${h.n}» (${nf === 1 ? '1 fórmula la usaba: quedó' : `${nf} fórmulas la usaban: quedaron`} con #¡REF!)`, 'Deshacer', () => stepHist(true));
 }
 // Duplicar una hoja (v0.0.28): la copia, con todo lo suyo, queda a la derecha (como Excel: «Ventas (2)»)
 function dupHoja(id) {
   if (isRO()) { roNotice(); return; }
   commit();
-  histRecord();
   const list = hojasOf(sheet);
   const src = id === sheet.ha ? sheet : sheet.hojas.find((x) => x.id === id);
   const h = list.find((x) => x.id === id);
   if (!src || !h) return;
-  const copy = { id: newId(), n: dupName(list, h.n), o: 0 };
+  const cid = newId();
+  const copy = { n: dupName(list, h.n), o: 0 };
   for (const k of HF) if (src[k] !== undefined) copy[k] = JSON.parse(JSON.stringify(src[k]));
   if (!copy.view) copy.view = id === sheet.ha ? view : 'tabla';
-  sheet.hojas.push(copy);
   const ids = list.map((x) => x.id);
-  ids.splice(ids.indexOf(id) + 1, 0, copy.id);
-  setOrders(ids);
-  save();
-  goHoja(copy.id);
-  snack(`Hoja duplicada: «${copy.n}»`);
+  ids.splice(ids.indexOf(id) + 1, 0, cid);
+  const ops = [{ t: 'add', id: cid, d: copy }, ...orderOps(list, ids, { [cid]: 0 })];
+  bookDo(`Duplicar hoja «${h.n}»`, ops, cid, { msg: `Hoja duplicada: «${copy.n}»` });
 }
-// Orden de las pestañas (v0.0.28): ids en el orden nuevo → «o» de cada una (0, 1, 2…)
-function setOrders(ids) {
-  const o = ordersOf(ids);
-  for (const x of sheet.hojas) if (o[x.id] !== undefined) x.o = o[x.id];
+// Orden de las pestañas (v0.0.28): ids en el orden nuevo → pasos «o» (0, 1, 2…) de las que cambian
+function orderOps(list, ids, extra = {}) {
+  const o = ordersOf(ids); const was = { ...extra };
+  for (const x of list) was[x.id] = x.o;
+  return ids.filter((id) => was[id] !== o[id]).map((id) => ({ t: 'meta', id, f: 'o', b: was[id], a: o[id] }));
 }
 function moveHoja(id, d) {
   if (isRO()) { roNotice(); return; }
-  const ids = hojasOf(sheet).map((x) => x.id);
+  const list = hojasOf(sheet);
+  const ids = list.map((x) => x.id);
   const i = ids.indexOf(id); const j = i + d;
   if (i < 0 || j < 0 || j >= ids.length) return;
   [ids[i], ids[j]] = [ids[j], ids[i]];
-  commit();
-  setOrders(ids);
-  save(); // sin Deshacer (como agregar o renombrar)
-  paintHojas(true);
+  const h = list[i];
+  bookDo(`Mover hoja «${h.n}» ${d < 0 ? 'a la izquierda' : 'a la derecha'}`, orderOps(list, ids), sheet.ha);
 }
 function hojaMenu(id) {
   const h = hojasOf(sheet).find((x) => x.id === id);
