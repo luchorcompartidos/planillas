@@ -14,25 +14,25 @@
 | Repo | luchorcompartidos/planillas |
 | URL publicada | https://luchorcompartidos.github.io/planillas/ |
 | Tipo | Web + Android (Capacitor, un solo código, como ANote...) + Windows como **PWA** (la misma web instalada desde Edge/Chrome) |
-| Estado | Prototipo (paso 9 en curso: 3c-1, 3c-2, 3c-3a, 3c-3b-1 y 3c-3b-2 publicadas; sigue la 3c-3c, sección 3) |
-| Última versión (Release) | v0.0.28 — 2026-11-29 |
+| Estado | Prototipo (paso 9 en curso: 3c-1, 3c-2, 3c-3a, 3c-3b-1, 3c-3b-2 y 3c-3c-1 publicadas; sigue la 3c-3c-2, sección 3) |
+| Última versión (Release) | v0.0.29 — 2026-11-29 |
 | Se conecta con | Firebase, proyecto **notas-pro-2026** (el mismo de ANote..., mismas cuentas; datos separados) |
 | Dispositivos viejos (Android 5/6) | **Sí**: aplicar `plantilla/APK-DISPOSITIVOS-VIEJOS.md` del repo home (sección 8, Capacitor) en cada cambio y, al cerrar cada etapa, revisar si lo hecho deja algo nuevo para esa guía y, si corresponde, actualizarla (sección del tema + Historial) y subirla al repo home. Meta: un solo APK universal para el celular y las dos tablets, como ANote... |
 
 ## 2. Etapa actual
-**v0.0.28 — Paso 9, parte 3c-3b-2: Varias hojas completas** (2026-11-29; Release Patch; hecha entera en un chat, opción A).
-- **Fórmulas con otra hoja:** `=Hoja2!A1`, `=SUMA(Hoja2!A1:A5)`, `='Mis datos'!B2` (sin importar mayúsculas; si no está, `#¡REF!`). Siguen a sus celdas al insertar/borrar y cortar/pegar en la otra hoja; renombrar una hoja las cambia; borrarla deja `#¡REF!`.
-- **Menú de la pestaña:** Duplicar («Hoja2 (2)» a la derecha, con todo) y ← Mover a la izquierda / Mover a la derecha →.
-- **`.xlsx`:** exportar lleva todas las hojas en orden (con las fórmulas entre hojas); el CSV, la que se ve. Importar uno de varias hojas con la opción apagada pregunta: Cancelar / Importar solo la primera / Activar Varias hojas.
-- Código: `makeBook` y referencias con hoja en `formulas.js`, `hojasData` en `hojas.js`, libro entero en `transfer.js`. Pruebas nuevas: `pruebas/formulas/otra-hoja.mjs`, `pruebas/xlsx/hojas.mjs`, `pruebas/app/hojas-3c3b2.mjs`; las anteriores siguen OK. Detalle: `DESARROLLO-TECNICO.md` (A paso 18, B, C, D y E, «3c-3b-2»).
+**v0.0.29 — Paso 9, parte 3c-3c-1: la Grilla dibuja solo las filas que se ven** (2026-11-29; Release Patch; la 3c-3c se partió en 3c-3c-1 y 3c-3c-2).
+- Desde **150 filas**, la Grilla dibuja las filas inmovilizadas y una ventana de ±40 filas alrededor de lo que se ve; el resto son dos filas espaciadoras con el alto de las que faltan (la barra de desplazamiento es la de siempre). Al deslizar se vuelve a dibujar dejando quieta la fila que se veía. Con menos filas, todo como antes.
+- Sigue andando con filas sin dibujar: ir lejos (cuadro de nombre, flechas, Enter), escribir, inmovilizar y candado, rangos largos, zoom, «Ajustar ancho al contenido» (mide también las filas sin dibujar) y combinadas a lo alto (entran enteras).
+- 3001 filas: ~58 filas en el DOM; volver a dibujar ~30 ms en la PC. Código: `vWindow`, `vCheck`, `vBring`, `rowEl` y demás después de `render()` en `main.js`. Prueba nueva: `pruebas/app/grilla-3c3c1.mjs`; las anteriores siguen OK. Detalle: `DESARROLLO-TECNICO.md` (A paso 19, B, C, D y E, «3c-3c-1»).
 
 ## 3. Próximos pasos
 1. **Usuario — probar** (paso a paso en `DESARROLLO-TECNICO.md`, sección A, con la misma numeración de antes):
    - Reglas de Firestore (bloque v0.0.12): comprobar que estén pegadas (A, paso 1).
-   - Sin probar todavía: v0.0.3 a v0.0.13 (pasos 1 y 2), fusión por celda v0.0.14 (3), 3a v0.0.15/17 (4), 3b v0.0.16 (5), 4a v0.0.18 (6), Deshacer v0.0.19 (7), Google v0.0.20 (8), Windows PWA v0.0.21 (11), 4b-1 v0.0.22 (12), 4b-2 v0.0.23 (13), 3c-1 v0.0.24 (14), 3c-2 v0.0.25 (15), 3c-3a v0.0.26 (16), 3c-3b-1 v0.0.27 (17) y **3c-3b-2 v0.0.28 (18)**.
-2. **3c-3c — dibujar solo lo visible** (grilla grande en las tablets; tener en cuenta lo inmovilizado con `position: sticky` y las combinadas), Release Patch. Para retomar: «Seguimos con Planillas, paso 3c-3c. Leé DESARROLLO.md».
+   - Sin probar todavía: v0.0.3 a v0.0.13 (pasos 1 y 2), fusión por celda v0.0.14 (3), 3a v0.0.15/17 (4), 3b v0.0.16 (5), 4a v0.0.18 (6), Deshacer v0.0.19 (7), Google v0.0.20 (8), Windows PWA v0.0.21 (11), 4b-1 v0.0.22 (12), 4b-2 v0.0.23 (13), 3c-1 v0.0.24 (14), 3c-2 v0.0.25 (15), 3c-3a v0.0.26 (16), 3c-3b-1 v0.0.27 (17), 3c-3b-2 v0.0.28 (18) y **3c-3c-1 v0.0.29 (19)**, sobre todo en las tablets con una planilla de miles de filas.
+2. **3c-3c-2 — dibujar solo lo visible (resto):** en la Grilla, solo las **columnas** que se ven (planillas anchas, hasta ZZ), y el **Reporte** con muchas filas (filtros, grupos, filas fijas y encabezado de varias filas). Release Patch. Para retomar: «Seguimos con Planillas, paso 3c-3c-2. Leé DESARROLLO.md».
 
 ## 4. Decisiones tomadas (las principales; todas en `DESARROLLO-TECNICO.md`, sección B)
+- 2026-11-29 (v0.0.29) 3c-3c partida en 3c-3c-1 → 3c-3c-2. Grilla desde 150 filas: inmovilizadas + ventana ±40 filas + filas espaciadoras con el alto del resto (tabla de siempre, así `sticky`, combinadas y bordes no cambian); altos medidos y guardados; fila de arriba quieta al volver a dibujar.
 - 2026-11-29 (v0.0.28) 3c-3b-2 entera en un chat. Fórmulas con otra hoja como Excel (`makeBook`: una calculadora por hoja, por nombre sin importar mayúsculas); se actualizan al insertar/borrar/mover, renombrar y borrar hojas. Exportar `.xlsx` con todas las hojas; importar de varias con pregunta (decidida antes de leer, para traducir las fórmulas). Duplicar y mover renumeran el orden.
 - 2026-11-26 App nueva de planillas tipo Excel para pantallas chicas; mismo stack que ANote... (Vite + Capacitor 7), grilla propia con celdas `"A1"` (no Tiptap), mismo Firebase **notas-pro-2026** sin tocar lo de ANote...; APK universal desde Android 5.0.
 - 2026-11-27 Datos en IndexedDB (`planillas` → `files`); formato con claves cortas (`styles["A1"] = { b, i, u, s, fc, bg, fn, fs, ha, va, wr, bd, nf }`, `colW`, `rowH`); importar/exportar `.xlsx` con ExcelJS (cargado al usarlo) y `.csv`.
@@ -47,7 +47,7 @@
 
 ## 5. Pendientes / dudas abiertas (las principales; todas en `DESARROLLO-TECNICO.md`, sección C)
 - [ ] Nombre de la app (y logo).
-- [ ] (3c-3b-2) Deshacer en una hoja no vuelve las fórmulas de otras hojas que se corrieron; tocar celdas de otra hoja para armar la fórmula. (3c-3b-1) Agregar/renombrar/borrar/mover hojas sin Deshacer; la opción es de cada dispositivo. Dibujar solo lo visible con planillas grandes (3c-3c); límite razonable de filas/columnas para Firebase gratis y las tablets.
+- [ ] (3c-3b-2) Deshacer en una hoja no vuelve las fórmulas de otras hojas que se corrieron; tocar celdas de otra hoja para armar la fórmula. (3c-3b-1) Agregar/renombrar/borrar/mover hojas sin Deshacer; la opción es de cada dispositivo. Dibujar solo lo visible: columnas de la Grilla y Reporte (3c-3c-2); en un deslizamiento muy rápido puede verse un instante en blanco (3c-3c-1); límite razonable de filas/columnas para Firebase gratis y las tablets.
 - [ ] (3c-2) Copiar/pegar y rellenar no llevan las combinadas; el Reporte las muestra en su primera columna; ordenar por un solo nivel.
 - [ ] (3c-1) Lista y casilla solo en la Ficha (no en la Grilla ni el Reporte); lista con coma/comillas o de más de 255 letras se exporta sin validación; ¿hay «−» en el teclado de números de Android?
 - [ ] (4b) Sin matrices «derramadas»; cuadradito solo hacia abajo/derecha; sin flechas para señalar celdas al armar fórmulas.
@@ -55,7 +55,7 @@
 - [ ] «Abrir con…» `.xlsx`/`.csv` desde Android y Windows (no pedido).
 
 ## 6. Datos técnicos clave (lo esencial; todo en `DESARROLLO-TECNICO.md`, sección D)
-- Archivos: `index.html`, `src/main.js` (~255 KB: vistas, grilla, Ficha, Reporte, formato, tipos, combinadas, ordenar, inmovilizar, candado y pestañas de hojas), `hojas.js` (varias hojas: guardado ↔ memoria, `hojasData`), `formulas.js` (también `makeBook`: fórmulas con otra hoja), `formato.js`, `relleno.js`, `transfer.js` (xlsx/csv), `historial.js`, `hoja-y.js` (Yjs), `nube.js`, `cuenta.js` / `cuenta-ui.js`, `pwa.js`, `native.js`, `store.js`, `styles.css`; `firestore-planillas.rules` (las pega el usuario en la consola).
+- Archivos: `index.html`, `src/main.js` (~265 KB: vistas, grilla —desde la v0.0.29 con ventana de filas, `vWindow`/`vCheck`—, Ficha, Reporte, formato, tipos, combinadas, ordenar, inmovilizar, candado y pestañas de hojas), `hojas.js` (varias hojas: guardado ↔ memoria, `hojasData`), `formulas.js` (también `makeBook`: fórmulas con otra hoja), `formato.js`, `relleno.js`, `transfer.js` (xlsx/csv), `historial.js`, `hoja-y.js` (Yjs), `nube.js`, `cuenta.js` / `cuenta-ui.js`, `pwa.js`, `native.js`, `store.js`, `styles.css`; `firestore-planillas.rules` (las pega el usuario en la consola).
 - Publicación: push a `main` → GitHub Actions compila la web (Pages) y el APK; `[patch]` en el commit crea la Release; los commits que solo cambian `.md` no compilan. Estado de la CI: `curl -s https://api.github.com/repos/luchorcompartidos/planillas/actions/runs?per_page=3`.
 - Pruebas (sin `npm install`, ver `pruebas/README.md`): Node (`pruebas/formulas/*.mjs`, `pruebas/deshacer/historial.mjs`, `bash pruebas/y/correr.sh`), xlsx (`bash pruebas/xlsx/correr.sh pruebas/xlsx/<x>.mjs`, arma ExcelJS desde GitHub) y app en Chrome (`bash pruebas/app/armar.sh` y `node pruebas/app/<x>.mjs`).
 - Firma del APK: la misma de `notas` (huellas en la sección D). App Links en `luchorcompartidos.github.io/.well-known/assetlinks.json`.
@@ -72,6 +72,7 @@
 - v0.0.26 (2026-11-29) — Paso 9, 3c-3a: Inmovilizar del Reporte aparte de la Grilla y candado Movilizar / Volver a inmovilizar.
 - v0.0.27 (2026-11-29) — Paso 9, 3c-3b-1: varias hojas por archivo, opcional (pestañas abajo, sincronizadas).
 - v0.0.28 (2026-11-29) — Paso 9, 3c-3b-2: fórmulas con otra hoja, duplicar y mover hojas, `.xlsx` con todas las hojas (pregunta al importar).
+- v0.0.29 (2026-11-29) — Paso 9, 3c-3c-1: la Grilla dibuja solo las filas que se ven (planillas de miles de filas).
 
 ---
 *Al cerrar cada sesión: actualizar secciones 1, 2, 3 y 7 de este archivo, sumar el detalle en `DESARROLLO-TECNICO.md` y subir los dos. "Dispositivos viejos" es **Sí**: revisar también `plantilla/APK-DISPOSITIVOS-VIEJOS.md` (repo home) y actualizarla si corresponde.*

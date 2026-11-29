@@ -488,7 +488,24 @@ function render() {
     h += `<th data-c="${c}"${w ? ` style="${wCss[c]}"` : ''}>${colName(c)}<span class="rz rz-c" data-rzc="${c}" aria-hidden="true"></span></th>`;
   }
   h += '</tr></thead><tbody>';
-  for (let r = 0; r < sheet.rows; r++) {
+  // Dibujar solo lo visible (v0.0.29): con muchas filas, las inmovilizadas + una ventana alrededor de lo que se ve, y
+  // un espaciador arriba y otro abajo con el alto de las que faltan (así la barra de desplazamiento es la de siempre)
+  const F = frzOf();
+  const nCols = sheet.cols + 1;
+  const spacer = (px) => (px > 0 ? `<tr class="vsp" aria-hidden="true"><td class="vsp" colspan="${nCols}" style="height:${px}px"></td></tr>` : '');
+  const parts = [];
+  const anchor = vAnchor();
+  vSync();
+  if (sheet.rows >= VIRT_MIN) {
+    const T = vWantTop != null ? vWantTop : wrap.scrollTop;
+    const W = vWindow(F, T, wrap.clientHeight || window.innerHeight);
+    vw = { f: F.r, a: W.a, b: W.b, n: sheet.rows };
+    parts.push([0, F.r], [W.a, W.b]);
+  } else { vw = null; parts.push([0, sheet.rows]); }
+  for (let pi = 0; pi < parts.length; pi++) {
+   const [p0, p1] = parts[pi];
+   if (vw && pi === 1) h += spacer(vSum(F.r, p0));
+   for (let r = p0; r < p1; r++) {
     const hp = rowH[r] != null ? rowPx(rowH[r]) : 0;
     const hCss = hp ? `height:${zc(hp)};max-height:${zc(hp)};` : '';
     h += `<tr><th data-r="${r}"${hp ? ` style="${hCss}"` : ''}>${r + 1}<span class="rz rz-r" data-rzr="${r}" aria-hidden="true"></span></th>`;
@@ -511,10 +528,122 @@ function render() {
       h += `<td data-r="${r}" data-c="${c}"${span}${cls ? ` class="${cls}"` : ''}${css ? ` style="${css}"` : ''}>${esc(v)}</td>`;
     }
     h += '</tr>';
+   }
+   if (vw && pi === 1) h += spacer(vSum(p1, sheet.rows));
   }
   grid.innerHTML = h + '</tbody>';
+  vMeasure(wrapRows);
+  if (vWantTop != null) { wrap.scrollTop = vWantTop; vWantTop = null; } else vRestore(anchor);
   applyFreezeAll();
   paintSelection();
+}
+
+// ---------- Dibujar solo lo visible (paso 9 / 3c-3c-1, v0.0.29) ----------
+// Desde VIRT_MIN filas, render() dibuja las filas inmovilizadas y una ventana de filas alrededor de lo que se ve (con
+// VBUF de más arriba y abajo); el resto lo ocupan dos filas espaciadoras (tr.vsp, sin data-r) con el alto de las que
+// faltan. El alto de cada fila dibujada se mide y se guarda (vH); las que nunca se dibujaron usan su alto propio o el
+// normal. Al desplazar, si lo que se ve se acerca al borde de la ventana (VEDGE filas), se vuelve a dibujar dejando
+// quieta la primera fila que se veía. Las combinadas que tocan la ventana entran enteras. Con menos filas, todo como antes.
+const VIRT_MIN = 150; const VBUF = 40; const VEDGE = 10;
+let vw = null; // { f: filas inmovilizadas dibujadas, a, b: ventana [a, b), n: filas } o null = todas dibujadas
+let vRowEls = null; // fila → <tr> (solo con ventana)
+const vH = new Map(); let vDef = 0; let vKey = ''; let vZg = 1;
+let vWantTop = null; // desplazamiento que se quiere después de dibujar (ir a una celda lejos, zoom)
+const rowEl = (r) => (vRowEls ? vRowEls.get(r) || null : grid.tBodies[0]?.rows[r] || null);
+const vDrawn = (r) => !vw || r < vw.f || (r >= vw.a && r < vw.b);
+// Otra planilla u otra hoja: altos de cero; otro zoom: los guardados se escalan
+function vSync() {
+  const k = sheet ? `${sheet.id}|${sheet.ha || ''}` : '';
+  if (k !== vKey) { vH.clear(); vDef = 0; vKey = k; vZg = zg; }
+  if (vZg !== zg) { const f = zg / vZg; for (const [r, x] of vH) vH.set(r, x * f); vDef *= f; vZg = zg; }
+}
+function vEst(r) {
+  const x = vH.get(r);
+  if (x != null) return x;
+  const def = vDef || Math.round(DEF_H * zg) + 1;
+  const rh = sheet.rowH && sheet.rowH[r];
+  return rh != null ? Math.max(Math.round(rowPx(rh) * zg) + 1, 4) : def;
+}
+function vSum(a, b) { let s = 0; for (let r = a; r < b; r++) s += vEst(r); return s; }
+const vHeadH = () => (grid.tHead ? grid.tHead.offsetHeight : 0) || Math.round(DEF_H * zg) + 1;
+// Filas que se ven entre T y T + V (en px del contenido de la grilla), sin las de más
+function vVisible(T, V) {
+  const n = sheet.rows;
+  let y = vHeadH(); let r = 0;
+  for (; r < n - 1 && y + vEst(r) <= T; r++) y += vEst(r);
+  const a = r;
+  for (; r < n && y < T + V; r++) y += vEst(r);
+  return { a, b: Math.max(a + 1, r) };
+}
+function vWindow(F, T, V) {
+  const n = sheet.rows; const vis = vVisible(T, V);
+  let a = Math.max(F.r, vis.a - VBUF); let b = Math.min(n, vis.b + VBUF);
+  if (b <= a) { a = Math.max(F.r, Math.min(a, n - 1)); b = Math.min(n, a + 1); }
+  // Las combinadas que tocan la ventana (o que salen de lo inmovilizado) entran enteras
+  const list = mergesOf();
+  for (let grew = true; grew && list.length;) {
+    grew = false;
+    for (const M of list) {
+      if (M.r1 < F.r && M.r2 >= F.r && a > F.r) { a = F.r; grew = true; }
+      if (M.r1 < b && M.r2 >= a) {
+        if (M.r1 < a) { a = Math.max(F.r, M.r1); grew = true; }
+        if (M.r2 + 1 > b) { b = Math.min(n, M.r2 + 1); grew = true; }
+      }
+    }
+  }
+  return { a, b };
+}
+// Después de dibujar: qué <tr> es cada fila y cuánto mide
+function vMeasure(wrapRows) {
+  if (!vw) { vRowEls = null; return; }
+  vRowEls = new Map();
+  const rowH = sheet.rowH || {};
+  let min = 0;
+  for (const tr of grid.tBodies[0].rows) {
+    if (tr.className === 'vsp') continue;
+    const r = +tr.cells[0].dataset.r;
+    vRowEls.set(r, tr);
+    const x = tr.offsetHeight;
+    if (!x) continue; // grilla escondida (otra vista): no se mide
+    vH.set(r, x);
+    if (rowH[r] == null && !wrapRows.has(r) && (!min || x < min)) min = x;
+  }
+  if (min) vDef = min;
+}
+// La primera fila que se ve (no inmovilizada) y dónde estaba, para dejarla quieta al volver a dibujar
+function vAnchor() {
+  if (!vw || !vRowEls || !sheet || `${sheet.id}|${sheet.ha || ''}` !== vKey) return null;
+  const T = wrap.scrollTop;
+  for (const [r, tr] of vRowEls) {
+    if (r < vw.f) continue;
+    if (tr.offsetTop + tr.offsetHeight > T) return { r, d: tr.offsetTop - T };
+  }
+  return null;
+}
+function vRestore(an) {
+  if (!an || !vRowEls) return;
+  const tr = vRowEls.get(an.r);
+  if (tr) { const t = tr.offsetTop - an.d; if (Math.abs(t - wrap.scrollTop) >= 1) wrap.scrollTop = t; }
+}
+// Al desplazar: ¿lo que se ve se acerca al borde de lo dibujado?
+function vCheck() {
+  if (!vw || !sheet || view !== 'tabla' || sheet.rows !== vw.n) return;
+  const V = wrap.clientHeight; if (!V) return;
+  const vis = vVisible(wrap.scrollTop, V);
+  const a = Math.max(vis.a, vw.f); const b = Math.max(vis.b, a + 1);
+  const lo = vw.a > vw.f ? vw.a + VEDGE : vw.a; const hi = vw.b < vw.n ? vw.b - VEDGE : vw.b;
+  if (a < lo || b > hi) {
+    render();
+    if (editing && !cellEd.hidden) placeEditor();
+  }
+}
+let vRaf = 0;
+wrap.addEventListener('scroll', () => { if (vw && !vRaf) vRaf = requestAnimationFrame(() => { vRaf = 0; vCheck(); }); }, { passive: true });
+// Lleva la fila r (que no está dibujada) a la mitad de la pantalla y la dibuja
+function vBring(r) {
+  const top = vHeadH() + vSum(0, r);
+  vWantTop = Math.max(0, Math.round(top - (wrap.clientHeight - vEst(r)) / 2));
+  render();
 }
 
 // ---------- Inmovilizar filas y columnas (v0.0.15) ----------
@@ -534,7 +663,7 @@ function frozenSize(F = frzOf()) {
   const body = grid.tBodies[0]; const head = grid.tHead && grid.tHead.rows[0];
   if (!body || !head) return { h: 0, w: 0 };
   let h = 0; let w = 0;
-  for (let r = 0; r < F.r && r < body.rows.length; r++) h += body.rows[r].offsetHeight;
+  for (let r = 0; r < F.r && r < sheet.rows; r++) { const tr = rowEl(r); h += tr ? tr.offsetHeight : vEst(r); }
   for (let c = 0; c < F.c && c + 1 < head.cells.length; c++) w += head.cells[c + 1].offsetWidth;
   return { h, w };
 }
@@ -543,6 +672,8 @@ function applyFreeze() {
   const F = sheet ? frzOf() : { r: 0, c: 0 };
   const body = grid.tBodies[0]; const head = grid.tHead && grid.tHead.rows[0];
   if ((!F.r && !F.c) || !body || !head) { fzStyle.textContent = ''; return; }
+  // Con ventana (v0.0.29), las inmovilizadas tienen que ser las primeras filas dibujadas
+  if (vw && vw.f !== F.r) { render(); return; }
   const LINE = '2px solid #7E9C8A';
   let css = '';
   let left = head.cells[0].offsetWidth;
@@ -556,7 +687,7 @@ function applyFreeze() {
   let top = grid.tHead.offsetHeight;
   for (let r = 0; r < F.r && r < body.rows.length; r++) {
     css += `#grid tbody tr:nth-child(${r + 1})>*{position:-webkit-sticky;position:sticky;top:${top}px}`;
-    top += body.rows[r].offsetHeight;
+    top += rowEl(r).offsetHeight;
   }
   if (F.r) {
     css += `#grid tbody tr:nth-child(-n+${F.r})>td{z-index:2}#grid tbody tr:nth-child(-n+${F.r})>th{z-index:3}`
@@ -595,7 +726,7 @@ function frzText({ r, c }) {
   if (c) t.push(c === 1 ? 'columna A' : `columnas A a ${colName(c - 1)}`);
   return t.join(' y ');
 }
-const cellEl = (r, c) => grid.tBodies[0]?.rows[r]?.cells[c + 1] || null;
+const cellEl = (r, c) => rowEl(r)?.cells[c + 1] || null;
 
 function paintCell(r, c) {
   const td = cellEl(r, c);
@@ -793,8 +924,11 @@ function paintSelection() {
   const body = grid.tBodies[0];
   const head = grid.tHead?.rows[0];
   if (isRange() && body) {
-    for (let r = R.r1; r <= R.r2; r++) {
-      const tr = body.rows[r];
+    // Solo las filas dibujadas (v0.0.29: con muchas filas no están todas)
+    const rows = vRowEls ? [...vRowEls.keys()].filter((r) => r >= R.r1 && r <= R.r2) : null;
+    for (let i = rows ? 0 : R.r1; rows ? i < rows.length : i <= R.r2; i++) {
+      const r = rows ? rows[i] : i;
+      const tr = rowEl(r);
       if (!tr) continue;
       tr.cells[0]?.classList.add('on-r');
       for (let c = R.c1; c <= R.c2; c++) tr.cells[c + 1]?.classList.add('rng');
@@ -804,7 +938,7 @@ function paintSelection() {
   const td = cellEl(sel.r, sel.c);
   if (td) { td.classList.add('sel'); td.classList.toggle('editing', editing); }
   head?.cells[sel.c + 1]?.classList.add('on');
-  body?.rows[sel.r]?.cells[0]?.classList.add('on');
+  rowEl(sel.r)?.cells[0]?.classList.add('on');
   if (document.activeElement !== nameBox) nameBox.value = isRange() ? rectName(R) : ref(sel.r, sel.c);
   if (!editing) formula.value = getCell(sel.r, sel.c);
   placeFill();
@@ -812,12 +946,13 @@ function paintSelection() {
 
 // Lleva una celda (por defecto la activa) a la vista, sin que la tapen los encabezados fijos
 function scrollToSel(t = sel) {
-  const td = cellEl(t.r, t.c);
+  let td = cellEl(t.r, t.c);
+  if (!td && vw && t.r < sheet.rows && !vDrawn(t.r)) { vBring(t.r); td = cellEl(t.r, t.c); } // v0.0.29: fila sin dibujar
   if (!td) return;
   // Lo inmovilizado (v0.0.15) siempre se ve: no hace falta desplazar en ese sentido, y tapa lo de abajo/derecha
   const F = frzOf(); const fz = frozenSize(F);
   const headH = grid.tHead.offsetHeight + fz.h;
-  const numW = grid.tBodies[0].rows[0].cells[0].offsetWidth + fz.w;
+  const numW = grid.tHead.rows[0].cells[0].offsetWidth + fz.w;
   const tr = td.parentElement;
   const hc = grid.tHead.rows[0].cells;
   const top = tr.offsetTop; let left = hc[0].offsetWidth; // tr y el encabezado no se corren con lo fijo
@@ -937,7 +1072,7 @@ function cancel() {
 let ignoreClick = 0; // después de arrastrar (rango o ancho), el clic que sigue no cuenta
 grid.addEventListener('click', (e) => {
   if (Date.now() < ignoreClick || e.target.closest('.rz')) return;
-  const td = e.target.closest('td');
+  const td = e.target.closest('td[data-r]');
   if (td) {
     const r = +td.dataset.r; const c = +td.dataset.c;
     if (e.shiftKey) { select(r, c, { scroll: false, extend: true }); return; }
@@ -957,11 +1092,11 @@ grid.addEventListener('click', (e) => {
 });
 // Escribiendo en una celda inmovilizada, el cuadro la sigue al desplazar (v0.0.15)
 wrap.addEventListener('scroll', () => { if (frzOf().r || frzOf().c) { if (editing && !cellEd.hidden) placeEditor(); placeFill(); } }, { passive: true });
-grid.addEventListener('dblclick', (e) => { if (e.target.closest('td') && !editing) startEdit(); });
+grid.addEventListener('dblclick', (e) => { if (e.target.closest('td[data-r]') && !editing) startEdit(); });
 // Menú de celda: mantener apretado (celular) o clic derecho (PC), sobre una celda o un encabezado
 let menuAt = 0;
 grid.addEventListener('contextmenu', (e) => {
-  const cell = e.target.closest('td, th');
+  const cell = e.target.closest('td[data-r], th');
   if (!cell) return;
   e.preventDefault();
   if (pt || drag || rz || e.target.closest('.rz')) return; // arrastrando (o armando una fórmula): no hay menú
@@ -1224,7 +1359,7 @@ function applyColPx(c, px) {
   for (const tr of grid.tBodies[0].rows) { const td = tr.cells[c + 1]; if (td && td.colSpan === 1) set(td); } // la combinada a lo ancho, no
 }
 function applyRowPx(r, px) {
-  const tr = grid.tBodies[0].rows[r];
+  const tr = rowEl(r);
   if (tr) for (const el of tr.cells) { if (el.rowSpan === 1) { el.style.height = `${px}px`; el.style.maxHeight = `${px}px`; } }
 }
 // Cambios de tamaño con Deshacer en el aviso (como insertar/borrar)
@@ -1257,6 +1392,12 @@ function resetSize(axis, a, b) {
 }
 // Ancho justo para el texto más largo de cada columna (con la fuente de cada celda); vacía = ancho normal
 let measureCtx = null;
+// Fuente de una celda que no está dibujada (v0.0.29): la de la grilla con el formato de la celda
+function fontOf(r, c) {
+  const st = (sheet.styles || {})[ref(r, c)] || {}; const g = getComputedStyle(grid);
+  const size = st.fs ? (+st.fs * 4 / 3) * zg : parseFloat(g.fontSize) || 14 * zg;
+  return `${st.i ? 'italic ' : ''}${st.b ? '700 ' : ''}${size}px ${st.fn ? fontStack(st.fn) : g.fontFamily}`;
+}
 function fitWidth(c) {
   measureCtx = measureCtx || document.createElement('canvas').getContext('2d');
   let max = 0;
@@ -1264,8 +1405,9 @@ function fitWidth(c) {
     const p = parseRef(k);
     if (!p || p.c !== c) continue;
     const td = cellEl(p.r, c);
-    if (!td || td.colSpan > 1) continue; // la combinada a lo ancho no cuenta (como Excel)
-    measureCtx.font = getComputedStyle(td).font;
+    const M = td ? null : mergeAt(p.r, c);
+    if (td ? td.colSpan > 1 : M && (M.c2 > M.c1 || M.r1 !== p.r)) continue; // la combinada a lo ancho no cuenta (como Excel)
+    measureCtx.font = td ? getComputedStyle(td).font : fontOf(p.r, c); // fila sin dibujar (v0.0.29)
     const lines = String(shown(p.r, c)).split('\n');
     for (const l of lines) max = Math.max(max, measureCtx.measureText(l).width);
   }
@@ -1351,8 +1493,8 @@ let drag = null; // { r, c, x, y, sx, sy, armedAt, active, mouse, raf }
 const cellAt = (x, y) => {
   // elementsFromPoint (no elementFromPoint): el cuadradito de rellenar o el cuadro de edición encima no tapan la celda (v0.0.23)
   const els = document.elementsFromPoint ? document.elementsFromPoint(x, y) : [document.elementFromPoint(x, y)];
-  const el = els.find((e) => e && e.closest && e.closest('#grid td'));
-  const td = el ? el.closest('#grid td') : null;
+  const el = els.find((e) => e && e.closest && e.closest('#grid td[data-r]'));
+  const td = el ? el.closest('#grid td[data-r]') : null;
   return td ? { r: +td.dataset.r, c: +td.dataset.c } : null;
 };
 function dragTo(x, y) {
@@ -1365,7 +1507,7 @@ function dragScroll() {
   if (!drag || !drag.active) return;
   const b = wrap.getBoundingClientRect(); const E = 36;
   const fz = frozenSize();
-  const headH = grid.tHead.offsetHeight + fz.h; const numW = grid.tBodies[0].rows[0].cells[0].offsetWidth + fz.w;
+  const headH = grid.tHead.offsetHeight + fz.h; const numW = grid.tHead.rows[0].cells[0].offsetWidth + fz.w;
   let dx = 0; let dy = 0;
   if (drag.y > b.bottom - E) dy = Math.min(E, drag.y - (b.bottom - E)) / 2;
   else if (drag.y < b.top + headH + E / 2) dy = -Math.min(E, b.top + headH + E / 2 - drag.y) / 2;
@@ -1395,7 +1537,7 @@ function dragEnd() {
 wrap.addEventListener('touchstart', (e) => {
   dragEnd();
   if (e.touches.length !== 1 || e.target === cellEd) return;
-  const td = e.target.closest ? e.target.closest('#grid td') : null;
+  const td = e.target.closest ? e.target.closest('#grid td[data-r]') : null;
   if (!td) return;
   const t = e.touches[0];
   if (pointable(td)) { // armando una fórmula (v0.0.23): tocar mete la celda; mantener y arrastrar, un rango
@@ -1446,7 +1588,7 @@ wrap.addEventListener('touchend', (e) => {
 wrap.addEventListener('touchcancel', dragEnd);
 grid.addEventListener('pointerdown', (e) => {
   if (e.pointerType !== 'mouse' || e.button !== 0 || e.shiftKey || rz) return;
-  const td = e.target.closest('td');
+  const td = e.target.closest('td[data-r]');
   if (!td) return;
   if (pointable(td)) { // armando una fórmula (v0.0.23): el campo no pierde el foco
     e.preventDefault();
@@ -2032,6 +2174,8 @@ function setZoom(z, cx, cy, { keep = true } = {}) {
   const ax = box.scrollLeft + cx; const ay = box.scrollTop + cy;
   if (k === 'g') { zg = z; wrap.style.setProperty('--zg', z); } else { zr = z; reporte.style.setProperty('--zr', z); }
   const f = z / z0;
+  // Con ventana (v0.0.29): se vuelve a dibujar con los altos del zoom nuevo (los espaciadores no siguen a --zg)
+  if (k === 'g' && vw) { vWantTop = Math.max(0, ay * f - cy); render(); }
   box.scrollLeft = Math.max(0, ax * f - cx); box.scrollTop = Math.max(0, ay * f - cy);
   if (k === 'g') { applyFreeze(); if (editing && !cellEd.hidden) placeEditor(); placeFill(); } else fixHeadTops();
   paintZoom();

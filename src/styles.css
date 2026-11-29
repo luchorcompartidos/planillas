@@ -89,7 +89,7 @@ button.fx:active { background: var(--verde-claro); color: var(--verde); }
 
 /* Grilla */
 /* Zoom (v0.0.15): todos los tamaños de la grilla se multiplican por --zg (de 0.5 a 2); pellizcar no agranda la página */
-.grid-wrap { --zg: 1; flex: 1; overflow: auto; position: relative; outline: none; -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y; }
+.grid-wrap { --zg: 1; flex: 1; overflow: auto; position: relative; outline: none; -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y; overflow-anchor: none; }
 .grid { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: calc(14px * var(--zg)); }
 .grid th, .grid td {
   height: calc(var(--celda-h) * var(--zg)); padding: 0 calc(6px * var(--zg)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -100,6 +100,8 @@ button.fx:active { background: var(--verde-claro); color: var(--verde); }
 /* Celdas combinadas (v0.0.25): la que se ve ocupa las columnas y filas que abarca; las tapadas no se dibujan */
 .grid td.mg { width: auto; min-width: 0; max-width: none; }
 .grid td.mgh { display: none; }
+/* Dibujar solo lo visible (v0.0.29): filas espaciadoras con el alto de las que no se dibujan */
+.grid td.vsp { width: auto; min-width: 0; max-width: none; padding: 0; border: 0; background: transparent; }
 .grid thead th {
   position: -webkit-sticky; position: sticky; top: 0; z-index: 5;
   background: var(--encab); color: var(--texto-2); font-weight: 500; text-align: center;
