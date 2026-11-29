@@ -6,8 +6,10 @@
 //   colW:   { 0: ancho en caracteres de Excel },  rowH: { 0: alto en puntos },
 //   frz:    { r, c } filas y columnas inmovilizadas (v0.0.15; se lee y se escribe en views de la hoja),
 //   tipos:  { "2": { t, o } } tipo de cada columna para la Ficha (v0.0.24; va y viene como «validación de datos»:
-//           lista y Sí/No = lista desplegable, número = decimal, fecha = fecha; ver validationsOf / readTipos) }
-import { parseRef, ref, toNumber, toDate, colName } from './refs.js';
+//           lista y Sí/No = lista desplegable, número = decimal, fecha = fecha; ver validationsOf / readTipos),
+//   merges: ['A1:C1', …] celdas combinadas (v0.0.25; el valor queda en la de arriba a la izquierda, las tapadas
+//           guardan solo su formato, por ejemplo los bordes del contorno) }
+import { parseRef, ref, toNumber, toDate, colName, parseRange, rangeName } from './refs.js';
 import { translateFormula, isFormula, makeCalc, exportResult, valueText, autoNf, dateLook } from './formulas.js';
 import { isDateNf, formatNumber } from './formato.js';
 
@@ -266,9 +268,14 @@ function readSheet(ws, name, lost) {
     for (let cn = 1; cn <= Math.min(n, MAX_COLS); cn++) {
       const cell = row.findCell(cn);
       if (!cell) continue;
-      if (cell.isMerged && cell.master !== cell) continue; // la combinada queda en la celda de arriba a la izquierda
       const c = cn - 1;
       const k = ref(r, c);
+      // Tapada por una combinada (v0.0.25): solo su formato (el valor está en la de arriba a la izquierda)
+      if (cell.isMerged && cell.master !== cell) {
+        const sc = readStyle(cell, def, lost);
+        if (sc) { file.styles[k] = sc; mr = Math.max(mr, r); mc = Math.max(mc, c); }
+        continue;
+      }
       const text = readValue(cell.value, cell, lost);
       const st = readStyle(cell, def, lost);
       if (cell.note) lost.notes++;
@@ -283,7 +290,16 @@ function readSheet(ws, name, lost) {
     if (col.width) { file.colW[cn - 1] = Math.round(col.width * 100) / 100; mc = Math.max(mc, cn - 1); }
     if (col.hidden) lost.hiddenCols++;
   }
-  lost.merges += Object.keys(ws._merges || {}).length;
+  // Celdas combinadas (v0.0.25): se conservan (antes se separaban)
+  const merges = [];
+  for (const m of Object.values(ws._merges || {})) {
+    const R = parseRange(m && (m.range || (m.model && m.model.range) || ''));
+    if (!R || (R.r1 === R.r2 && R.c1 === R.c2)) continue;
+    if (R.c2 >= MAX_COLS || R.r2 >= MAX_ROWS) { lost.merges++; continue; }
+    merges.push(rangeName(R));
+    mr = Math.max(mr, R.r2); mc = Math.max(mc, R.c2);
+  }
+  if (merges.length) file.merges = merges;
   try { lost.images += ws.getImages().length; } catch { /* sin imágenes */ }
   lost.condFormats += (ws.conditionalFormattings || []).length;
   // Validación de datos (v0.0.24): la de una columna (desde la fila 2) pasa a ser el tipo del campo; la que no, se pierde
@@ -448,6 +464,12 @@ export async function toXlsx(file) {
     }
   }
   for (const [range, dv] of validationsOf(file)) ws.dataValidations.add(range, dv);
+  // Celdas combinadas (v0.0.25): sin copiar el formato de la primera a las tapadas (cada una guarda el suyo: bordes)
+  for (const s of file.merges || []) {
+    const R = parseRange(s);
+    if (!R || (R.r1 === R.r2 && R.c1 === R.c2)) continue;
+    try { ws.mergeCellsWithoutStyle(R.r1 + 1, R.c1 + 1, R.r2 + 1, R.c2 + 1); } catch (e) { console.warn('Planillas: combinar', s, e); }
+  }
   const fz = file.frz || {};
   if (fz.r > 0 || fz.c > 0) {
     const xs = Math.max(0, fz.c | 0); const ys = Math.max(0, fz.r | 0);

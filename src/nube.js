@@ -40,7 +40,7 @@ import * as HY from './hoja-y.js';
 const PART = 300000; // caracteres por parte: aun con acentos (hasta 3 bytes) queda por debajo de 1 MiB
 const MAX_PARTS = 9; // una transacción admite hasta 10 MiB
 const PART_Y = 900000; // base64 (1 byte por carácter): por debajo de 1 MiB por documento
-const CONTENT = ['rows', 'cols', 'cells', 'styles', 'colW', 'rowH', 'view', 'vista', 'frz', 'tipos'];
+const CONTENT = ['rows', 'cols', 'cells', 'styles', 'colW', 'rowH', 'view', 'vista', 'frz', 'tipos', 'merges'];
 
 let db = null;
 let uid = null;

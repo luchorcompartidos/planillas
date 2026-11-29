@@ -116,6 +116,26 @@ function rec(h, s, base, label, opts) { const ch = diff(base, s, opts); advance(
 }
 
 {
+  // Paso 9 / 3c-2 (v0.0.25): combinar (celdas borradas + merges) y deshacer; sin clave y [] cuentan igual
+  const s = sheet0(); const base = takeBase(s); const h = makeHistory();
+  delete s.cells.B1; s.merges = ['A1:B1'];
+  const e = rec(h, s, base, 'Combinadas A1:B1');
+  t('combinar registra la celda y m:merges', e.ch.length === 2 && e.ch.some((x) => x[0] === 'm' && x[1] === 'merges' && x[2] === '[]' && x[3] === '["A1:B1"]'));
+  apply(s, e.ch, true);
+  t('deshacer combinar', s.cells.B1 === 'Precio' && Array.isArray(s.merges) && s.merges.length === 0);
+  apply(s, e.ch, false);
+  t('rehacer combinar', !s.cells.B1 && s.merges[0] === 'A1:B1');
+  const s2 = sheet0(); const b2 = takeBase(s2); s2.merges = [];
+  t('sin merges y [] cuentan igual', diff(b2, s2).length === 0);
+  // Ordenar: celdas movidas (varias claves) en un paso
+  const s3 = sheet0(); const b3 = takeBase(s3); const h3 = makeHistory();
+  s3.cells.A3 = 'Ajo'; s3.cells.B3 = '50'; rec(h3, s3, b3);
+  [s3.cells.A2, s3.cells.A3, s3.cells.B2, s3.cells.B3] = [s3.cells.A3, s3.cells.A2, s3.cells.B3, s3.cells.B2];
+  const e3 = rec(h3, s3, b3, 'Ordenado');
+  apply(s3, e3.ch, true);
+  t('deshacer ordenar', s3.cells.A2 === 'Pan' && s3.cells.A3 === 'Ajo' && s3.cells.B2 === '100');
+}
+{
   // Rendimiento: planilla de 60.000 celdas, registrar un cambio
   const s = { id: 'g', rows: 3000, cols: 20, cells: {}, styles: {}, colW: {}, rowH: {} };
   for (let r = 1; r <= 3000; r++) for (let c = 0; c < 20; c++) s.cells[String.fromCharCode(65 + c) + r] = `v${r}-${c}`;

@@ -1,4 +1,6 @@
-// Planillas — Paso 9, parte 3c-1 (v0.0.24): bordes editables (Formato de celda: dónde, línea y color; la línea entre dos
+// Planillas — Paso 9, parte 3c-2 (v0.0.25): combinar y separar celdas (sheet.merges: Más… o Ctrl+M; sincronizado, con
+// Deshacer y con el .xlsx) y ordenar las filas por una columna (A → Z / Z → A, desde el menú de la columna).
+// Parte 3c-1 (v0.0.24): bordes editables (Formato de celda: dónde, línea y color; la línea entre dos
 // celdas se dibuja una sola vez), fuente y tamaño de letra, y tipo de cada columna para la Ficha (sheet.tipos: número,
 // fecha con calendario, Sí/No, lista de opciones; con el .xlsx como validación de datos).
 // Paso 8 (v0.0.20): inicio de sesión con Google (cuenta.js, cuenta-ui.js). Antes, Etapa 2c-2 (v0.0.19): Deshacer / Rehacer general (historial.js): cada edición propia (celdas, formato,
@@ -42,7 +44,7 @@ import { APP_VERSION, CHANGELOG_URL, getLatestRelease, isNewer, formatDate } fro
 import {
   initNative, isNative, setStatusBar, minimizeApp, deviceInfo, deliverFile, clipboardWrite, clipboardRead, canShareText, shareText, onAppLink,
 } from './native.js';
-import { colName, parseRef, ref, isNum } from './refs.js';
+import { colName, parseRef, ref, isNum, parseRange, rangeName, dateSerial } from './refs.js';
 import { makeCalc, isFormula, displayValue, valueText, shiftRefs, offsetRefs, FUNCS, FErr, autoNf, dateLook, moveRefs } from './formulas.js';
 import { fillLine } from './relleno.js';
 import { formatRaw, formatNumber } from './formato.js';
@@ -78,7 +80,8 @@ const repScroll = $('rep-scroll');
 //   view: 'tabla' | 'reporte' | 'ficha', vista: { ajustes del Reporte, ver "Configurar vista" },
 //   frz: { r, c } filas y columnas inmovilizadas en la Grilla (v0.0.15; { r: 0, c: 0 } = ninguna),
 //   tipos: { "2": { t: 'n' }, "4": { t: 'l', o: ['Alta', 'Baja'] } } tipo elegido de cada columna para la Ficha
-//     (v0.0.24; t = 't' texto, 'n' número, 'd' fecha, 'b' Sí/No, 'l' lista; sin clave = automático; {} = ninguno) }
+//     (v0.0.24; t = 't' texto, 'n' número, 'd' fecha, 'b' Sí/No, 'l' lista; sin clave = automático; {} = ninguno),
+//   merges: ['A1:C1', 'B3:B5'] celdas combinadas (v0.0.25; se ve la de arriba a la izquierda; [] = ninguna) }
 // (detalle del formato en transfer.js)
 let sheet = null;
 let sel = { r: 0, c: 0 };
@@ -329,6 +332,18 @@ function shift(axis, at, delta) {
   for (const [k, v] of Object.entries(sheet.cells)) if (isFormula(v)) sheet.cells[k] = shiftRefs(v, axis, at, delta);
   sheet.styles = byCell(sheet.styles);
   if (axis === 'r') sheet.rowH = byIndex(sheet.rowH); else { sheet.colW = byIndex(sheet.colW); shiftVista(move); if (sheet.tipos) sheet.tipos = byIndex(sheet.tipos); }
+  // Celdas combinadas (v0.0.25): insertar dentro agranda, borrar achica; la que queda de una sola celda se va
+  if (mergesOf().length) {
+    const k1 = axis === 'r' ? 'r1' : 'c1'; const k2 = axis === 'r' ? 'r2' : 'c2';
+    const out = [];
+    for (const M of mergesOf()) {
+      let a = M[k1]; let b = M[k2];
+      if (delta > 0) { if (at <= a) { a++; b++; } else if (at <= b) b++; } else if (at < a) { a--; b--; } else if (at <= b) b--;
+      const N = { ...M, [k1]: a, [k2]: b };
+      if (a <= b && (N.r2 > N.r1 || N.c2 > N.c1)) out.push(rangeName(N));
+    }
+    sheet.merges = out;
+  }
   // Insertar o borrar dentro de lo inmovilizado lo agranda o achica (como Excel)
   const fz = sheet.frz && (sheet.frz[axis] | 0);
   if (fz && at < fz) sheet.frz = { ...sheet.frz, [axis]: Math.max(0, fz + delta) };
@@ -409,6 +424,26 @@ function render() {
     const x = (own && own.r) || (rt && rt.l); if (x) nb.r = x;
     return nb;
   };
+  // Celdas combinadas (v0.0.25): la de arriba a la izquierda con colspan/rowspan; las tapadas quedan en la tabla
+  // pero escondidas, así cada fila sigue teniendo una celda por columna (cellEl, inmovilizar y demás no cambian)
+  const mgTop = new Map(); const mgHid = new Set();
+  for (const M of mergesOf()) {
+    if (M.r1 >= sheet.rows || M.c1 >= sheet.cols) continue;
+    const R = { ...M, r2: Math.min(M.r2, sheet.rows - 1), c2: Math.min(M.c2, sheet.cols - 1) };
+    mgTop.set(ref(R.r1, R.c1), R);
+    for (let r = R.r1; r <= R.r2; r++) for (let c = R.c1; c <= R.c2; c++) if (r !== R.r1 || c !== R.c1) mgHid.add(ref(r, c));
+  }
+  // Bordes de una combinada: abajo, los de su última fila; a la derecha, los de su última columna
+  const mgEdges = (R) => {
+    const own = bdAt(R.r1, R.c1); const nb = {};
+    if (own && own.t && R.r1 === 0) nb.t = own.t;
+    if (own && own.l && R.c1 === 0) nb.l = own.l;
+    const lb = bdAt(R.r2, R.c1); const dn = R.r2 + 1 < sheet.rows ? bdAt(R.r2 + 1, R.c1) : null;
+    const b = (lb && lb.b) || (dn && dn.t); if (b) nb.b = b;
+    const lr = bdAt(R.r1, R.c2); const rt = R.c2 + 1 < sheet.cols ? bdAt(R.r1, R.c2 + 1) : null;
+    const x = (lr && lr.r) || (rt && rt.l); if (x) nb.r = x;
+    return nb.t || nb.l || nb.b || nb.r ? nb : null;
+  };
   let h = '<thead><tr><th class="corner"></th>';
   for (let c = 0; c < sheet.cols; c++) {
     const w = colW[c] != null ? colPx(colW[c]) : 0;
@@ -422,11 +457,21 @@ function render() {
     h += `<tr><th data-r="${r}"${hp ? ` style="${hCss}"` : ''}>${r + 1}<span class="rz rz-r" data-rzr="${r}" aria-hidden="true"></span></th>`;
     for (let c = 0; c < sheet.cols; c++) {
       const k = ref(r, c);
+      if (mgHid.size && mgHid.has(k)) { h += `<td data-r="${r}" data-c="${c}" class="mgh"></td>`; continue; }
+      const M = mgTop.size ? mgTop.get(k) : null;
       const raw = sheet.cells[k] || '';
       const v = raw && (isFormula(raw) || (styles[k] && styles[k].nf)) ? shown(r, c) : raw;
-      const cls = raw ? cellCls(r, c, raw) : '';
-      const css = wCss[c] + hCss + cellCss(styles[k], !!hp || wrapRows.has(r), anyBd ? edges(r, c) : undefined);
-      h += `<td data-r="${r}" data-c="${c}"${cls ? ` class="${cls}"` : ''}${css ? ` style="${css}"` : ''}>${esc(v)}</td>`;
+      let cls = raw ? cellCls(r, c, raw) : '';
+      let css; let span = '';
+      if (M) {
+        // Sin ancho ni alto propios: ocupa las columnas y filas que abarca
+        const tall = (!!hp || wrapRows.has(r)) && M.r2 === M.r1;
+        css = cellCss(styles[k], tall, anyBd ? mgEdges(M) : undefined);
+        if (M.c2 > M.c1) span += ` colspan="${M.c2 - M.c1 + 1}"`;
+        if (M.r2 > M.r1) span += ` rowspan="${M.r2 - M.r1 + 1}"`;
+        cls = `${cls} mg`.trim();
+      } else css = wCss[c] + hCss + cellCss(styles[k], !!hp || wrapRows.has(r), anyBd ? edges(r, c) : undefined);
+      h += `<td data-r="${r}" data-c="${c}"${span}${cls ? ` class="${cls}"` : ''}${css ? ` style="${css}"` : ''}>${esc(v)}</td>`;
     }
     h += '</tr>';
   }
@@ -528,10 +573,172 @@ function repaintFormulas() {
 // sel = celda activa (la que se edita y muestra la barra de fórmula); far = la otra punta del rango.
 // Con una sola celda, far = sel. El rango es el rectángulo entre las dos.
 let far = { r: 0, c: 0 };
-const rect = () => ({ r1: Math.min(sel.r, far.r), r2: Math.max(sel.r, far.r), c1: Math.min(sel.c, far.c), c2: Math.max(sel.c, far.c) });
+// Con celdas combinadas (v0.0.25) el rango se agranda hasta abarcarlas enteras (como Excel)
+const rect = () => expandRect({ r1: Math.min(sel.r, far.r), r2: Math.max(sel.r, far.r), c1: Math.min(sel.c, far.c), c2: Math.max(sel.c, far.c) });
 const isRange = () => sel.r !== far.r || sel.c !== far.c;
 const rectName = (R = rect()) => (R.r1 === R.r2 && R.c1 === R.c2 ? ref(R.r1, R.c1) : `${ref(R.r1, R.c1)}:${ref(R.r2, R.c2)}`);
 const inRect = (r, c, R = rect()) => r >= R.r1 && r <= R.r2 && c >= R.c1 && c <= R.c2;
+
+// ---------- Celdas combinadas (paso 9 / 3c-2, v0.0.25) ----------
+// sheet.merges = ['A1:C1', 'B3:B5']: cada rango se ve como una sola celda (la de arriba a la izquierda, con su valor y su
+// formato); las tapadas no tienen valor y guardan su formato (los bordes del contorno salen de ellas, como en Excel).
+// Se sincroniza entero (hoja-y.js, «merges»), va al Deshacer (m:merges) y va y viene con el .xlsx.
+let mgCache = { src: null, list: [] };
+function mergesOf() {
+  const src = sheet && sheet.merges;
+  if (mgCache.src !== src) {
+    const list = [];
+    for (const x of Array.isArray(src) ? src : []) { const R = parseRange(x); if (R && (R.r2 > R.r1 || R.c2 > R.c1)) list.push(R); }
+    mgCache = { src, list };
+  }
+  return mgCache.list;
+}
+const mergeAt = (r, c) => { for (const M of mergesOf()) if (r >= M.r1 && r <= M.r2 && c >= M.c1 && c <= M.c2) return M; return null; };
+const overlaps = (A, B) => A.r1 <= B.r2 && B.r1 <= A.r2 && A.c1 <= B.c2 && B.c1 <= A.c2;
+const sameRect = (A, B) => A.r1 === B.r1 && A.r2 === B.r2 && A.c1 === B.c1 && A.c2 === B.c2;
+// El rango agrandado hasta abarcar enteras las combinadas que toca
+function expandRect(R) {
+  const list = mergesOf();
+  if (!list.length) return R;
+  const X = { ...R };
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const M of list) {
+      if (!overlaps(M, X)) continue;
+      if (M.r1 < X.r1) { X.r1 = M.r1; grew = true; }
+      if (M.c1 < X.c1) { X.c1 = M.c1; grew = true; }
+      if (M.r2 > X.r2) { X.r2 = M.r2; grew = true; }
+      if (M.c2 > X.c2) { X.c2 = M.c2; grew = true; }
+    }
+  }
+  return X;
+}
+// ¿Qué se puede hacer con la selección? { canMerge, canSplit, R, inside: combinadas que toca }
+function mergeInfo(R = rect()) {
+  const inside = mergesOf().filter((M) => overlaps(M, R));
+  const one = R.r1 === R.r2 && R.c1 === R.c2;
+  return { R, inside, canSplit: inside.length > 0, canMerge: !one && !(inside.length === 1 && sameRect(inside[0], R)) };
+}
+async function mergeSel() {
+  commit();
+  if (isRO()) { roNotice(); return; }
+  const { R, canMerge } = mergeInfo();
+  if (!canMerge) { snack(R.r1 === R.r2 && R.c1 === R.c2 ? 'Elegí dos celdas o más para combinarlas' : 'Ya están combinadas'); return; }
+  if ((R.r2 - R.r1 + 1) * (R.c2 - R.c1 + 1) > 20000) { snack('Es demasiado grande para combinar'); return; }
+  // Como Excel y Google Sheets: queda el valor de la celda de arriba a la izquierda
+  let lost = 0;
+  for (const k of Object.keys(sheet.cells)) {
+    const p = parseRef(k);
+    if (p && inRect(p.r, p.c, R) && !(p.r === R.r1 && p.c === R.c1) && sheet.cells[k] !== '') lost++;
+  }
+  if (lost) {
+    const ok = await ask({
+      title: 'Combinar celdas',
+      text: `Queda solo el valor de ${ref(R.r1, R.c1)} (arriba a la izquierda); se ${lost === 1 ? 'borra 1 celda' : `borran ${lost} celdas`} con datos. Se puede deshacer.`,
+      ok: 'Combinar',
+    });
+    if (!ok) return;
+  }
+  withUndo(`Combinadas ${rangeName(R)}`, () => {
+    for (const k of Object.keys(sheet.cells)) {
+      const p = parseRef(k);
+      if (p && inRect(p.r, p.c, R) && !(p.r === R.r1 && p.c === R.c1)) delete sheet.cells[k];
+    }
+    sheet.merges = [...mergesOf().filter((M) => !overlaps(M, R)).map(rangeName), rangeName(R)];
+  });
+  select(R.r1, R.c1, { scroll: false });
+  tipOnce('planillas-tip-combinar', 'Para separarlas: Más… → Separar celdas (en la PC, Ctrl+M otra vez).');
+}
+function splitSel() {
+  commit();
+  if (isRO()) { roNotice(); return; }
+  const { R, inside } = mergeInfo();
+  if (!inside.length) { snack('No hay celdas combinadas en la selección'); return; }
+  const keep = { sel, far };
+  withUndo(inside.length === 1 ? `Separadas ${rangeName(inside[0])}` : `${inside.length} grupos de celdas separados`, () => {
+    sheet.merges = mergesOf().filter((M) => !overlaps(M, R)).map(rangeName);
+  });
+  sel = keep.sel; far = keep.far; paintSelection();
+}
+// Ctrl+M: combina; si no hay nada para combinar, separa (como en ANote...)
+function toggleMerge() { const m = mergeInfo(); if (m.canMerge) mergeSel(); else if (m.canSplit) splitSel(); else snack('Elegí dos celdas o más para combinarlas'); }
+
+// ---------- Ordenar filas por una columna (paso 9 / 3c-2, v0.0.25) ----------
+// Como Excel: se mueven las filas enteras (valor y formato; el alto de las filas queda en su lugar), números y fechas
+// antes que el texto, Sí/No (VERDADERO/FALSO) después y los errores al final; las vacías siempre al final; a igual valor
+// queda el orden que tenían. Las fórmulas se corren con su fila (sus referencias relativas, como al copiar). Las filas
+// del encabezado (las del Reporte) no se mueven. Con un rango de varias filas elegido, se ordenan solo esas filas; si
+// no, el bloque de filas seguidas con datos donde está la celda activa (hasta una fila vacía, como Excel).
+// Con combinadas a lo alto (de varias filas) no se ordena; las de una fila se mueven con ella.
+// (cmpText: el mismo orden de texto que el Reporte, más abajo)
+// Clave de orden de una celda: [clase, valor] (0 número/fecha, 1 texto, 2 lógico, 3 error; null = vacía)
+function sortKey(r, c) {
+  const raw = getCell(r, c);
+  if (raw === '') return null;
+  if (isFormula(raw)) {
+    const v = resultAt(r, c);
+    if (v instanceof FErr) return [3, v.code];
+    if (typeof v === 'number') return [0, v];
+    if (typeof v === 'boolean') return [2, v ? 1 : 0];
+    if (v == null || v === '') return null;
+    return [1, String(v)];
+  }
+  const n = isNum(raw) ? toNumber(raw) : null; // «00123» queda como texto (como al importar)
+  if (n) return [0, n.n];
+  const d = toDate(raw);
+  if (d && d.date) return [0, dateSerial(d.date)];
+  return [1, String(raw).trim()];
+}
+function sortBy(c, desc) {
+  commit();
+  if (isRO()) { roNotice(); return; }
+  const H = nivelesOf(); const { mr } = lastUsed();
+  const R = rect();
+  const many = R.r2 > R.r1 && !(R.r1 === 0 && R.r2 >= sheet.rows - 1);
+  let r1; let r2;
+  if (many) { r1 = Math.max(R.r1, H); r2 = Math.min(R.r2, mr); } else {
+    const used = new Set();
+    for (const k of Object.keys(sheet.cells)) { const p = parseRef(k); if (p && sheet.cells[k] !== '') used.add(p.r); }
+    let at = Math.max(sel.r, H);
+    if (!used.has(at)) { at = H; while (at <= mr && !used.has(at)) at++; }
+    r1 = at; r2 = at;
+    while (r1 - 1 >= H && used.has(r1 - 1)) r1--;
+    while (r2 + 1 <= mr && used.has(r2 + 1)) r2++;
+  }
+  if (r2 - r1 < 1) { snack('No hay filas suficientes para ordenar'); return; }
+  const tall = mergesOf().find((M) => M.r2 > M.r1 && M.r2 >= r1 && M.r1 <= r2);
+  if (tall) { snack(`No se puede ordenar: ${rangeName(tall)} está combinada en varias filas (separala primero)`); return; }
+  const rows = [];
+  for (let r = r1; r <= r2; r++) rows.push({ r, k: sortKey(r, c) });
+  const sign = desc ? -1 : 1;
+  const sorted = rows.slice().sort((a, b) => {
+    if (!a.k || !b.k) return !a.k && !b.k ? a.r - b.r : !a.k ? 1 : -1;
+    let d = a.k[0] - b.k[0];
+    if (!d) d = a.k[0] === 1 || a.k[0] === 3 ? cmpText(a.k[1], b.k[1]) : a.k[1] - b.k[1];
+    return d ? d * sign : a.r - b.r;
+  });
+  const to = new Map(); sorted.forEach((x, i) => { if (x.r !== r1 + i) to.set(x.r, r1 + i); });
+  const what = `${colTitle(c)} (${desc ? 'Z → A' : 'A → Z'})`;
+  if (!to.size) { snack(`Ya estaba ordenado por ${what}`); return; }
+  withUndo(`Ordenado por ${what}`, () => {
+    // Las filas que se mueven van a lugares que dejan libres otras que también se mueven (es una permutación)
+    const fixedFirst = (obj, fn) => {
+      const out = {};
+      for (const [k, v] of Object.entries(obj || {})) {
+        const p = parseRef(k);
+        const nr = p ? to.get(p.r) : undefined;
+        if (nr === undefined) out[k] = v; else out[ref(nr, p.c)] = fn ? fn(v, nr - p.r) : v;
+      }
+      return out;
+    };
+    sheet.cells = fixedFirst(sheet.cells, (v, dr) => (isFormula(v) ? offsetRefs(v, dr, 0) : v));
+    sheet.styles = fixedFirst(sheet.styles);
+    if (mergesOf().length) {
+      sheet.merges = mergesOf().map((M) => { const nr = to.get(M.r1); return rangeName(nr === undefined ? M : { ...M, r1: nr, r2: nr }); });
+    }
+  });
+  select(r1, c, { scroll: false });
+}
 
 function paintSelection() {
   grid.querySelectorAll('.sel, .on, .on-r, .editing, .rng').forEach((el) => el.classList.remove('sel', 'on', 'on-r', 'editing', 'rng'));
@@ -551,7 +758,7 @@ function paintSelection() {
   if (td) { td.classList.add('sel'); td.classList.toggle('editing', editing); }
   head?.cells[sel.c + 1]?.classList.add('on');
   body?.rows[sel.r]?.cells[0]?.classList.add('on');
-  if (document.activeElement !== nameBox) nameBox.value = rectName(R);
+  if (document.activeElement !== nameBox) nameBox.value = isRange() ? rectName(R) : ref(sel.r, sel.c);
   if (!editing) formula.value = getCell(sel.r, sel.c);
   placeFill();
 }
@@ -582,6 +789,19 @@ function scrollToSel(t = sel) {
 function select(r, c, { scroll = true, extend = false } = {}) {
   if (editing) commit();
   r = Math.max(0, r); c = Math.max(0, c);
+  // Celda tapada por una combinada (v0.0.25): se va a la combinada; con un paso desde la combinada misma (flechas,
+  // Enter, Tab), se la saltea en ese sentido
+  if (!extend && mergesOf().length) {
+    for (let i = 0; i < 8; i++) {
+      const M = mergeAt(r, c);
+      if (!M || (M.r1 === r && M.c1 === c)) break;
+      if (M === mergeAt(sel.r, sel.c) && Math.abs(r - sel.r) <= 1 && Math.abs(c - sel.c) <= 1) {
+        if (r > sel.r) r = M.r2 + 1; else if (r < sel.r) r = M.r1 - 1;
+        if (c > sel.c) c = M.c2 + 1; else if (c < sel.c) c = M.c1 - 1;
+        if (r < 0 || c < 0) { r = M.r1; c = M.c1; break; }
+      } else { r = M.r1; c = M.c1; }
+    }
+  }
   // Ir más allá del final agrega filas/columnas (como en una planilla)
   let grow = false;
   if (r >= sheet.rows) { sheet.rows = r + 1; grow = true; }
@@ -803,7 +1023,7 @@ nameBox.addEventListener('keydown', (e) => {
   select(p.r, p.c);
   if (b) select(q.r, q.c, { extend: true });
 });
-nameBox.addEventListener('blur', () => { nameBox.value = rectName(); });
+nameBox.addEventListener('blur', () => { nameBox.value = isRange() ? rectName() : ref(sel.r, sel.c); });
 
 // Teclado físico (PC o tablet con teclado): flechas (con Mayús, rango), Enter/F2 para editar, Supr para borrar,
 // Ctrl+A para elegir todo; escribir reemplaza. Copiar/cortar/pegar: eventos copy/cut/paste (más abajo).
@@ -821,6 +1041,8 @@ wrap.addEventListener('keydown', (e) => {
     if (k) { e.preventDefault(); toggleFmt(k); return; }
     // Ctrl+D / Ctrl+R: rellenar hacia abajo / a la derecha (como Excel y Google Sheets; v0.0.23)
     if (e.key.toLowerCase() === 'd') { e.preventDefault(); fillDown(); return; }
+    // Ctrl+M: combinar o separar (v0.0.25; como en ANote...)
+    if (e.key.toLowerCase() === 'm') { e.preventDefault(); toggleMerge(); return; }
     if (e.key.toLowerCase() === 'r') { e.preventDefault(); fillRight(); return; }
   }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -898,6 +1120,8 @@ function openCellMenu(focus) {
     { label: `Ancho de ${colsTxt}…`, fn: () => askSize('c', R.c1, R.c2) },
     { label: 'Ajustar ancho al contenido', fn: () => autoFit(R.c1, R.c2) },
     { label: 'Ancho normal', fn: () => resetSize('c', R.c1, R.c2), disabled: !rangeHas(sheet.colW, R.c1, R.c2) },
+    { label: `Ordenar las filas por la columna ${colName(c)}: A → Z`, fn: () => sortBy(c, false) },
+    { label: `Ordenar las filas por la columna ${colName(c)}: Z → A`, fn: () => sortBy(c, true) },
     { label: `Tipo del campo en la Ficha (${tipoOf(c) ? TIPOS[tipoOf(c).t] : 'automático'})…`, fn: () => showTipo(c) },
     { label: `Borrar columna ${colName(c)}`, fn: () => deleteCol(c), danger: true },
   ];
@@ -914,9 +1138,12 @@ function openCellMenu(focus) {
     { label: 'Inmovilizar la fila 1 y la columna A', fn: () => setFreeze(1, 1), disabled: F.r === 1 && F.c === 1 },
     ...(F.r || F.c ? [{ label: 'Movilizar filas y columnas', fn: () => setFreeze(0, 0) }] : []),
   ];
+  const mi = mergeInfo(R); const kb = hasKeyboard() ? ' (Ctrl+M)' : '';
   const celda = [
     { label: `Formato de celda${multi ? ` (${rectName(R)})` : ''}…`, fn: showFmt },
     { label: `Alineación y ajustar texto${multi ? ` (${rectName(R)})` : ''}…`, fn: showAlign },
+    ...(mi.canMerge ? [{ label: `Combinar celdas ${rectName(R)}${kb}`, fn: mergeSel }] : []),
+    ...(mi.canSplit ? [{ label: `Separar celdas${mi.inside.length === 1 ? ` ${rangeName(mi.inside[0])}` : ` (${mi.inside.length} grupos)`}${mi.canMerge ? '' : kb}`, fn: splitSel }] : []),
     { label: `Copiar ${rectName(R)}`, fn: () => copySel(false) },
     { label: `Cortar ${rectName(R)}`, fn: () => copySel(true) },
     { label: `Pegar en ${multi ? rectName(R) : ref(r, c)}`, fn: () => pasteSel() },
@@ -947,11 +1174,11 @@ const rangeHas = (obj, a, b) => Object.keys(obj || {}).some((k) => +k >= a && +k
 function applyColPx(c, px) {
   const set = (el) => { if (el) { el.style.width = `${px}px`; el.style.minWidth = `${px}px`; el.style.maxWidth = `${px}px`; } };
   set(grid.tHead.rows[0].cells[c + 1]);
-  for (const tr of grid.tBodies[0].rows) set(tr.cells[c + 1]);
+  for (const tr of grid.tBodies[0].rows) { const td = tr.cells[c + 1]; if (td && td.colSpan === 1) set(td); } // la combinada a lo ancho, no
 }
 function applyRowPx(r, px) {
   const tr = grid.tBodies[0].rows[r];
-  if (tr) for (const el of tr.cells) { el.style.height = `${px}px`; el.style.maxHeight = `${px}px`; }
+  if (tr) for (const el of tr.cells) { if (el.rowSpan === 1) { el.style.height = `${px}px`; el.style.maxHeight = `${px}px`; } }
 }
 // Cambios de tamaño con Deshacer en el aviso (como insertar/borrar)
 function sizeChange(text, fn) {
@@ -990,7 +1217,7 @@ function fitWidth(c) {
     const p = parseRef(k);
     if (!p || p.c !== c) continue;
     const td = cellEl(p.r, c);
-    if (!td) continue;
+    if (!td || td.colSpan > 1) continue; // la combinada a lo ancho no cuenta (como Excel)
     measureCtx.font = getComputedStyle(td).font;
     const lines = String(shown(p.r, c)).split('\n');
     for (const l of lines) max = Math.max(max, measureCtx.measureText(l).width);
@@ -1298,6 +1525,13 @@ async function pasteSel(textFromEvent) {
         else if (isFormula(v) && mv) v = moveRefs(v, cutFrom, mv.dr, mv.dc); // lo movido: sus referencias a lo movido también
         if (v === '') delete sheet.cells[k]; else sheet.cells[k] = v;
         if (src.sty) { const st = (src.sty[i % h] || [])[j % w]; if (st) sheet.styles[k] = JSON.parse(JSON.stringify(st)); else delete sheet.styles[k]; }
+      }
+    }
+    // Lo que cae en una celda tapada por una combinada no se vería: no se guarda (v0.0.25)
+    for (const M of mergesOf()) {
+      if (!overlaps(M, dest)) continue;
+      for (let r = Math.max(M.r1, dest.r1); r <= Math.min(M.r2, dest.r2); r++) {
+        for (let c = Math.max(M.c1, dest.c1); c <= Math.min(M.c2, dest.c2); c++) if (r !== M.r1 || c !== M.c1) delete sheet.cells[ref(r, c)];
       }
     }
     sheet.rows = Math.max(sheet.rows, dest.r2 + 1);
@@ -1949,14 +2183,17 @@ function renderFicha(focusCol, scrollOnly = false) {
     const fx = isFormula(raw);
     const v = fx ? shown(rec, c) : raw;
     const cls = `${cellCls(rec, c, raw)}${fx ? ' fx' : ''}`.trim();
-    const tp = fx ? null : tipoOf(c);
+    // Tapada por una combinada (v0.0.25): sin valor propio; se escribe en la de arriba a la izquierda
+    const M = mergeAt(rec, c); const cov = !!M && !(M.r1 === rec && M.c1 === c);
+    const tp = fx || cov ? null : tipoOf(c);
     const warn = tipoWarn(tp, v);
     const ft = tp ? `<button type="button" class="ft set" data-ft="${c}" aria-label="Tipo: ${TIPOS[tp.t]} (cambiar)">${TIPOS[tp.t]}</button>`
       : `<button type="button" class="ft" data-ft="${c}" aria-label="Tipo: ${colKind(c, mr)} (elegir)">${colKind(c, mr)}</button>`;
     const text = (extra = '') => `<input type="text" id="ff${c}" data-c="${c}" value="${esc(v)}" autocomplete="off" enterkeyhint="${c < n - 1 ? 'next' : 'done'}"`
-      + `${cls || warn ? ` class="${`${cls}${warn ? ' bad' : ''}`.trim()}"` : ''}${ro || fx ? ' readonly' : ''}${fx ? ' data-fx="1"' : ''}${extra}>`;
+      + `${cls || warn ? ` class="${`${cls}${warn ? ' bad' : ''}`.trim()}"` : ''}${ro || fx || cov ? ' readonly' : ''}${fx ? ' data-fx="1"' : ''}${extra}>`;
     let ctl;
-    if (tp && tp.t === 'n') ctl = text(' inputmode="decimal"');
+    if (cov) ctl = text(` data-cov="${ref(M.r1, M.c1)}" placeholder="Combinada con ${ref(M.r1, M.c1)}"`);
+    else if (tp && tp.t === 'n') ctl = text(' inputmode="decimal"');
     else if (tp && tp.t === 'd') {
       // Calendario: un <input type="date"> invisible encima del botón (el toque lo abre en cualquier WebView; showPicker
       // pide Chromium 99). Lo elegido se escribe como dd/mm/aaaa, igual que a mano.
@@ -2074,6 +2311,7 @@ fields.addEventListener('focusin', (e) => {
   const c = e.target.dataset?.c ?? e.target.dataset?.k;
   if (c != null) lastFieldCol = +c;
   if (e.target.dataset?.fx && !isRO()) snack(`Es una fórmula (${getCell(rec, +c)}): se cambia en la Grilla`);
+  else if (e.target.dataset?.cov && !isRO()) snack(`Está combinada con ${e.target.dataset.cov}: se escribe en ese campo (o se separa en la Grilla)`);
 });
 const focusedField = () => {
   const a = document.activeElement;
@@ -3261,6 +3499,7 @@ async function importFiles(list) {
         });
         if (x.frz) f.frz = x.frz;
         if (x.tipos) f.tipos = x.tipos;
+        if (x.merges) f.merges = x.merges;
         await addFile(f);
         created.push(f);
         big = Math.max(big, f.rows * f.cols);
@@ -3332,6 +3571,7 @@ const KEYS = [
     ['Ctrl+C · X · V', 'Copiar · Cortar · Pegar (también con Excel)'],
     ['Ctrl+B · I · U', 'Negrita · Cursiva · Subrayado'],
     ['Ctrl+D · Ctrl+R', 'Rellenar hacia abajo · a la derecha'],
+    ['Ctrl+M', 'Combinar las celdas elegidas (o separarlas)'],
     ['Escribiendo «=…»: clic en una celda', 'Meterla en la fórmula (arrastrar: un rango)'],
     ['Ctrl+Mayús+L · E · R', 'Alinear a la izquierda · centro · derecha'],
     ['Tecla de menú · clic derecho', 'Menú de la celda'],

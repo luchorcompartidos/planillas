@@ -13,6 +13,14 @@ export function parseRef(text) {
   return { r: parseInt(m[2], 10) - 1, c: c - 1 };
 }
 export const ref = (r, c) => colName(c) + (r + 1);
+// Rangos «A1:C3» (celdas combinadas, v0.0.25) ↔ { r1, c1, r2, c2 } (ordenado; una sola celda también vale)
+export function parseRange(text) {
+  const [a, b] = String(text || '').split(':');
+  const p = parseRef(a); const q = b == null ? p : parseRef(b);
+  if (!p || !q) return null;
+  return { r1: Math.min(p.r, q.r), c1: Math.min(p.c, q.c), r2: Math.max(p.r, q.r), c2: Math.max(p.c, q.c) };
+}
+export const rangeName = (R) => (R.r1 === R.r2 && R.c1 === R.c2 ? ref(R.r1, R.c1) : `${ref(R.r1, R.c1)}:${ref(R.r2, R.c2)}`);
 export const NUM_RE = /^[-+]?(\d+([.,]\d*)?|[.,]\d+)(e[-+]?\d+)?%?$/i;
 export const isNum = (v) => v !== '' && v != null && NUM_RE.test(String(v).trim());
 

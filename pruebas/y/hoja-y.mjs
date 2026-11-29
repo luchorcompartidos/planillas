@@ -112,5 +112,25 @@ check('orden de llegada distinto: mismo resultado', canon(HY.toFile(u1)) === can
   check('un archivo viejo sin tipos no los borra', canon(HY.toFile(R).tipos) === '{"2":{"t":"d"}}' && HY.toFile(R).cells.D9 === 'x', canon(HY.toFile(R).tipos));
 }
 
+// Paso 9 / 3c-2 (v0.0.25): celdas combinadas; separar todas ([]) también llega; un archivo sin merges no las borra
+{
+  const P = HY.newDoc(); HY.applyFile(P, { ...base, merges: ['A1:C1', 'B3:B5'] });
+  const Q = viaCloud(P);
+  check('combinadas bajan igual', canon(HY.toFile(Q).merges) === '["A1:C1","B3:B5"]', canon(HY.toFile(Q).merges));
+  const fq = HY.toFile(Q); HY.applyFile(Q, { ...clone(fq), merges: [] }, fq);
+  const P2 = viaCloud(P); HY.merge(P2, HY.stateBytes(Q));
+  check('separar todas en Q llega a P', canon(HY.toFile(P2).merges) === '[]', canon(HY.toFile(P2).merges));
+  const R = viaCloud(Q); HY.applyFile(R, { ...clone(HY.toFile(R)), merges: ['D2:E2'] }, HY.toFile(R));
+  const old = clone(base); const old2 = { ...clone(base), cells: { ...base.cells, D9: 'y' } };
+  HY.applyFile(R, old2, old);
+  check('un archivo viejo sin combinadas no las borra', canon(HY.toFile(R).merges) === '["D2:E2"]' && HY.toFile(R).cells.D9 === 'y', canon(HY.toFile(R).merges));
+  // Combinar en un dispositivo y escribir en otra celda en el otro, sin conexión: quedan las dos cosas
+  const A = viaCloud(P); const B = viaCloud(P);
+  const fa = HY.toFile(A); HY.applyFile(A, { ...clone(fa), merges: ['A1:C1', 'B3:B5', 'E7:F7'] }, fa);
+  const fb = HY.toFile(B); HY.applyFile(B, { ...clone(fb), cells: { ...fb.cells, Z9: 'b' } }, fb);
+  HY.merge(A, HY.stateBytes(B)); HY.merge(B, HY.stateBytes(A));
+  check('combinar en A y escribir en B se fusionan', canon(HY.toFile(A).merges) === canon(HY.toFile(B).merges) && HY.toFile(A).cells.Z9 === 'b' && HY.toFile(B).merges.length === 3);
+}
+
 console.log(mal ? `${mal} MAL` : 'todo OK');
 process.exit(mal ? 1 : 0);
