@@ -223,7 +223,7 @@ check('PC: Ctrl+V (evento paste) pega 2 × 2 en A10', (await pc.$eval('#grid td[
 const m1 = await pc.$eval('#grid td[data-r="0"][data-c="0"]', (x) => { const b = x.getBoundingClientRect(); return { x: b.left + 10, y: b.top + 8 }; });
 const m2 = await pc.$eval('#grid td[data-r="2"][data-c="2"]', (x) => { const b = x.getBoundingClientRect(); return { x: b.left + 10, y: b.top + 8 }; });
 await pc.mouse.move(m1.x, m1.y); await pc.mouse.down(); await pc.mouse.move(m2.x, m2.y, { steps: 6 }); await pc.mouse.up(); await wait(150);
-check('PC: arrastrar con el mouse elige A1:C3', (await pc.$eval('#name-box', (x) => x.value)) === 'A1:C3');
+check('PC: arrastrar con el mouse elige A1:C3', (await pc.$eval('#name-box', (x) => x.value)) === 'A1:C3', await pc.$eval('#name-box', (x) => x.value));
 // Mouse en el borde de la columna D
 const bd = await pc.$eval('#grid thead th[data-c="3"] .rz-c', (x) => { const b = x.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; });
 const wd0 = await pc.$eval('#grid thead th[data-c="3"]', (x) => x.offsetWidth);

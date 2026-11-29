@@ -922,3 +922,24 @@ export function offsetRefs(raw, dr, dc) {
     return p && q ? { r1: p.r, c1: p.c, r2: q.r, c2: q.c } : null;
   });
 }
+// Cortar y pegar (mover) un rango, como Excel (v0.0.23): src = { r1, c1, r2, c2 } que se movió dr filas y dc columnas.
+// Una referencia a una celda de src pasa al lugar nuevo; un rango entero dentro de src, también. Una referencia a una
+// celda que quedó tapada por lo pegado (en el destino, fuera de src) pasa a #¡REF!. Lo demás queda igual (también las
+// columnas o filas enteras). Sirve para las fórmulas de toda la planilla, las movidas incluidas.
+export function moveRefs(raw, src, dr, dc) {
+  if (!dr && !dc) return raw;
+  const inS = (r, c) => r >= src.r1 && r <= src.r2 && c >= src.c1 && c <= src.c2;
+  const inD = (r, c) => r >= src.r1 + dr && r <= src.r2 + dr && c >= src.c1 + dc && c <= src.c2 + dc;
+  let changed = false;
+  const out = mapRefs(raw, (t) => {
+    if (inS(t.r, t.c)) { changed = true; return { r: t.r + dr, c: t.c + dc }; }
+    if (inD(t.r, t.c)) { changed = true; return null; }
+    return { r: t.r, c: t.c };
+  }, (R, a) => {
+    if (!a) return R;
+    const lo = { r: Math.min(R.r1, R.r2), c: Math.min(R.c1, R.c2) }; const hi = { r: Math.max(R.r1, R.r2), c: Math.max(R.c1, R.c2) };
+    if (inS(lo.r, lo.c) && inS(hi.r, hi.c)) { changed = true; return { r1: R.r1 + dr, c1: R.c1 + dc, r2: R.r2 + dr, c2: R.c2 + dc }; }
+    return R;
+  });
+  return changed ? out : raw;
+}

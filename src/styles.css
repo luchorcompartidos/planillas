@@ -116,6 +116,14 @@ button.fx:active { background: var(--verde-claro); color: var(--verde); }
 /* Rango seleccionado (1e-2): fondo verde suave; la celda activa mantiene el borde */
 .grid td.rng { background: #E8F4EC; }
 .grid td.rng.sel { background: #fff; }
+/* Paso 4b-2 (v0.0.23): celdas metidas en la fórmula que se escribe (pt) y vista previa de rellenar (fl) */
+.grid td.pt { background: #E3EDFD; box-shadow: inset 0 0 0 2px #1A73E8; }
+.grid td.fl { background: #EEF6F1; box-shadow: inset 0 0 0 1px var(--verde); }
+/* Cuadradito para rellenar: zona de toque de 24 px centrada en la esquina; el cuadrado que se ve, de 8 px */
+.fill-h { position: absolute; width: 24px; height: 24px; margin: -12px 0 0 -12px; z-index: 4; touch-action: none; cursor: crosshair; }
+.fill-h::after { content: ''; position: absolute; left: 8px; top: 8px; width: 8px; height: 8px; background: var(--verde); border: 1px solid #fff; box-sizing: border-box; }
+.fill-h.drag::after { transform: scale(1.4); }
+@media (pointer: coarse) { .fill-h { width: 30px; height: 30px; margin: -15px 0 0 -15px; } .fill-h::after { left: 10px; top: 10px; width: 10px; height: 10px; } }
 .grid th.on-r { background: var(--verde-claro); color: var(--verde); }
 /* Escribir en la celda misma (1e-1): cuadro sobre la celda, sincronizado con la barra de fórmula */
 .cell-ed {

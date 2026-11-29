@@ -40,7 +40,8 @@ import {
   initNative, isNative, setStatusBar, minimizeApp, deviceInfo, deliverFile, clipboardWrite, clipboardRead, canShareText, shareText, onAppLink,
 } from './native.js';
 import { colName, parseRef, ref, isNum } from './refs.js';
-import { makeCalc, isFormula, displayValue, valueText, shiftRefs, offsetRefs, FUNCS, FErr, autoNf, dateLook } from './formulas.js';
+import { makeCalc, isFormula, displayValue, valueText, shiftRefs, offsetRefs, FUNCS, FErr, autoNf, dateLook, moveRefs } from './formulas.js';
+import { fillLine } from './relleno.js';
 import { formatRaw, formatNumber } from './formato.js';
 import { takeBase, diff as histDiff, advance as histAdvance, apply as histApply, autoLabel, makeHistory } from './historial.js';
 import { initPwa, canOfferInstall, installApp } from './pwa.js';
@@ -525,6 +526,7 @@ function paintSelection() {
   body?.rows[sel.r]?.cells[0]?.classList.add('on');
   if (document.activeElement !== nameBox) nameBox.value = rectName(R);
   if (!editing) formula.value = getCell(sel.r, sel.c);
+  placeFill();
 }
 
 // Lleva una celda (por defecto la activa) a la vista, sin que la tapen los encabezados fijos
@@ -612,7 +614,7 @@ function liveUpdate() {
   const td = cellEl(sel.r, sel.c);
   if (td) { td.textContent = formula.value; td.classList.toggle('num', isNum(formula.value)); td.classList.remove('err'); }
 }
-function hideEditor() { if (!cellEd.hidden) { cellEd.hidden = true; cellEd.value = ''; } }
+function hideEditor() { clearPoint(); if (!cellEd.hidden) { cellEd.hidden = true; cellEd.value = ''; } }
 function commit() {
   if (!editing) return;
   editing = false;
@@ -660,7 +662,7 @@ grid.addEventListener('click', (e) => {
   if (!isTouch) wrap.focus({ preventScroll: true });
 });
 // Escribiendo en una celda inmovilizada, el cuadro la sigue al desplazar (v0.0.15)
-wrap.addEventListener('scroll', () => { if (editing && !cellEd.hidden && (frzOf().r || frzOf().c)) placeEditor(); }, { passive: true });
+wrap.addEventListener('scroll', () => { if (frzOf().r || frzOf().c) { if (editing && !cellEd.hidden) placeEditor(); placeFill(); } }, { passive: true });
 grid.addEventListener('dblclick', (e) => { if (e.target.closest('td') && !editing) startEdit(); });
 // Menú de celda: mantener apretado (celular) o clic derecho (PC), sobre una celda o un encabezado
 let menuAt = 0;
@@ -668,7 +670,7 @@ grid.addEventListener('contextmenu', (e) => {
   const cell = e.target.closest('td, th');
   if (!cell) return;
   e.preventDefault();
-  if (drag || rz || e.target.closest('.rz')) return; // arrastrando: no hay menú
+  if (pt || drag || rz || e.target.closest('.rz')) return; // arrastrando (o armando una fórmula): no hay menú
   if (cell.classList.contains('corner')) return;
   menuAt = Date.now();
   const isTh = cell.tagName === 'TH';
@@ -706,6 +708,61 @@ cellEd.addEventListener('input', () => { formula.value = cellEd.value; liveUpdat
 cellEd.addEventListener('keydown', editKeys);
 cellEd.addEventListener('blur', editBlur);
 
+// ---------- Tocar celdas para armar la fórmula (paso 4b-2, v0.0.23) ----------
+// Escribiendo una fórmula, si lo último es «=», «(», «;», un operador o «:», tocar una celda (o arrastrar: rango) mete
+// su referencia donde está el cursor, sin cerrar la edición; tocar otra enseguida reemplaza la que se acaba de meter
+// (como Excel y Google Sheets). Celular: tocar = celda; mantener un instante y arrastrar = rango. PC: clic o arrastrar.
+const POINT_AFTER = /[=(;,+\-*/^&<>:]$/;
+let lastPoint = null; // { el, start, end, txt }: lo último metido (para reemplazarlo)
+let pt = null; // toque o arrastre en curso: { a: { r, c }, mouse?, sx, sy, armedAt, active, timer }
+const pointField = () => { const a = document.activeElement; return editing && (a === formula || a === cellEd) ? a : null; };
+function canPoint() {
+  if (!editing || isRO()) return false;
+  const el = pointField();
+  if (!el) return false;
+  const v = el.value; const at = el.selectionStart ?? v.length;
+  if (v[0] !== '=' || el.selectionEnd !== at) return false;
+  if (lastPoint && lastPoint.el === el && lastPoint.end === at && v.slice(lastPoint.start, lastPoint.end) === lastPoint.txt) return true;
+  const before = v.slice(0, at);
+  if ((before.match(/"/g) || []).length % 2) return false; // dentro de un texto entre comillas
+  return POINT_AFTER.test(before.replace(/\s+$/, ''));
+}
+const pointable = (td) => !!td && !(+td.dataset.r === sel.r && +td.dataset.c === sel.c) && canPoint();
+function paintPoint(R) {
+  grid.querySelectorAll('td.pt').forEach((x) => x.classList.remove('pt'));
+  if (!R) return;
+  for (let r = R.r1; r <= R.r2; r++) for (let c = R.c1; c <= R.c2; c++) cellEl(r, c)?.classList.add('pt');
+}
+function clearPoint() { lastPoint = null; if (pt && pt.timer) clearTimeout(pt.timer); pt = null; paintPoint(null); }
+function pointSet(a, b) {
+  const el = pointField();
+  if (!el) return;
+  const R = { r1: Math.min(a.r, b.r), c1: Math.min(a.c, b.c), r2: Math.max(a.r, b.r), c2: Math.max(a.c, b.c) };
+  const txt = rectName(R);
+  let v = el.value; let start; let end;
+  const at = el.selectionStart ?? v.length;
+  if (lastPoint && lastPoint.el === el && lastPoint.end === at && v.slice(lastPoint.start, lastPoint.end) === lastPoint.txt) { start = lastPoint.start; end = lastPoint.end; } else { start = at; end = at; }
+  if (lastPoint && lastPoint.txt === txt && start === lastPoint.start) { paintPoint(R); return; }
+  v = v.slice(0, start) + txt + v.slice(end);
+  el.value = v; formula.value = v;
+  if (!cellEd.hidden) cellEd.value = v;
+  const pos = start + txt.length;
+  try { el.setSelectionRange(pos, pos); } catch { /* nada */ }
+  lastPoint = { el, start, end: pos, txt };
+  liveUpdate();
+  paintPoint(R);
+}
+function ptEnd() { if (pt && pt.timer) clearTimeout(pt.timer); pt = null; ignoreClick = Date.now() + 300; }
+// Consejo una vez: al empezar una fórmula
+const TIP_POINT = 'planillas-tip-tocar';
+function tipPoint() {
+  if (formula.value !== '=') return;
+  try { if (localStorage.getItem(TIP_POINT)) return; localStorage.setItem(TIP_POINT, '1'); } catch { return; }
+  snack(isTouch ? 'Tocá una celda para meterla en la fórmula (mantené y arrastrá para un rango)' : 'Hacé clic en una celda para meterla en la fórmula (arrastrá para un rango)');
+}
+formula.addEventListener('input', tipPoint);
+cellEd.addEventListener('input', tipPoint);
+
 nameBox.addEventListener('focus', () => nameBox.select());
 nameBox.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter') return;
@@ -735,6 +792,9 @@ wrap.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
     const k = { b: 'b', i: 'i', u: 'u' }[e.key.toLowerCase()];
     if (k) { e.preventDefault(); toggleFmt(k); return; }
+    // Ctrl+D / Ctrl+R: rellenar hacia abajo / a la derecha (como Excel y Google Sheets; v0.0.23)
+    if (e.key.toLowerCase() === 'd') { e.preventDefault(); fillDown(); return; }
+    if (e.key.toLowerCase() === 'r') { e.preventDefault(); fillRight(); return; }
   }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const moves = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
@@ -832,6 +892,8 @@ function openCellMenu(focus) {
     { label: `Copiar ${rectName(R)}`, fn: () => copySel(false) },
     { label: `Cortar ${rectName(R)}`, fn: () => copySel(true) },
     { label: `Pegar en ${multi ? rectName(R) : ref(r, c)}`, fn: () => pasteSel() },
+    { label: `Rellenar hacia abajo${hasKeyboard() ? ' (Ctrl+D)' : ''}`, fn: fillDown, disabled: R.r2 === R.r1 && R.r1 === 0 },
+    { label: `Rellenar a la derecha${hasKeyboard() ? ' (Ctrl+R)' : ''}`, fn: fillRight, disabled: R.c2 === R.c1 && R.c1 === 0 },
     { label: `Borrar contenido de ${rectName(R)}`, fn: clearCell, disabled: !multi && !getCell(r, c) },
     { label: 'Seleccionar todo', fn: selectAll },
     { label: r >= 1 ? `Ver fila ${r + 1} como ficha` : 'Ver como ficha', fn: () => setView('ficha') },
@@ -985,8 +1047,10 @@ grid.addEventListener('pointercancel', rzEnd);
 const DRAG_HOLD = 250;
 let drag = null; // { r, c, x, y, sx, sy, armedAt, active, mouse, raf }
 const cellAt = (x, y) => {
-  const el = document.elementFromPoint(x, y);
-  const td = el && el.closest ? el.closest('#grid td') : null;
+  // elementsFromPoint (no elementFromPoint): el cuadradito de rellenar o el cuadro de edición encima no tapan la celda (v0.0.23)
+  const els = document.elementsFromPoint ? document.elementsFromPoint(x, y) : [document.elementFromPoint(x, y)];
+  const el = els.find((e) => e && e.closest && e.closest('#grid td'));
+  const td = el ? el.closest('#grid td') : null;
   return td ? { r: +td.dataset.r, c: +td.dataset.c } : null;
 };
 function dragTo(x, y) {
@@ -1021,8 +1085,10 @@ function dragEnd() {
   if (!drag) return;
   if (drag.timer) clearTimeout(drag.timer);
   if (drag.raf) cancelAnimationFrame(drag.raf);
-  if (drag.active) ignoreClick = Date.now() + 150;
+  const was = drag.active;
+  if (was) ignoreClick = Date.now() + 150;
   drag = null;
+  if (was) placeFill(); // vuelve el cuadradito (escondido mientras se elegía el rango)
 }
 wrap.addEventListener('touchstart', (e) => {
   dragEnd();
@@ -1030,11 +1096,30 @@ wrap.addEventListener('touchstart', (e) => {
   const td = e.target.closest ? e.target.closest('#grid td') : null;
   if (!td) return;
   const t = e.touches[0];
+  if (pointable(td)) { // armando una fórmula (v0.0.23): tocar mete la celda; mantener y arrastrar, un rango
+    if (pt && pt.timer) clearTimeout(pt.timer);
+    pt = { a: { r: +td.dataset.r, c: +td.dataset.c }, sx: t.clientX, sy: t.clientY, armedAt: 0, active: false };
+    pt.timer = setTimeout(() => { if (pt) pt.armedAt = Date.now(); }, DRAG_HOLD);
+    return;
+  }
   drag = { r: +td.dataset.r, c: +td.dataset.c, x: t.clientX, y: t.clientY, sx: t.clientX, sy: t.clientY, armedAt: 0, active: false };
   drag.timer = setTimeout(() => { if (drag) drag.armedAt = Date.now(); }, DRAG_HOLD);
 }, { passive: true });
 // No pasivo: con el dedo "armado", el movimiento elige celdas en vez de desplazar (preventDefault)
 wrap.addEventListener('touchmove', (e) => {
+  if (pt && !pt.mouse) {
+    if (e.touches.length !== 1) { ptEnd(); return; }
+    const t = e.touches[0];
+    if (!pt.active) {
+      if (Math.abs(t.clientX - pt.sx) <= 10 && Math.abs(t.clientY - pt.sy) <= 10) return;
+      if (!pt.armedAt) { if (pt.timer) clearTimeout(pt.timer); pt = null; return; } // desplaza la grilla, como siempre
+      pt.active = true; pointSet(pt.a, pt.a);
+    }
+    if (e.cancelable) e.preventDefault();
+    const hit = cellAt(t.clientX, t.clientY);
+    if (hit) pointSet(pt.a, hit);
+    return;
+  }
   if (!drag || e.touches.length !== 1) { dragEnd(); return; }
   const t = e.touches[0];
   if (!drag.active) {
@@ -1049,15 +1134,34 @@ wrap.addEventListener('touchmove', (e) => {
   dragTo(t.clientX, t.clientY);
 }, { passive: false });
 wrap.addEventListener('touchend', dragEnd);
+// Fin del toque armando una fórmula: sin el clic que sigue (cerraría la edición y movería la celda elegida)
+wrap.addEventListener('touchend', (e) => {
+  if (!pt || pt.mouse) return;
+  if (e.cancelable) e.preventDefault();
+  if (!pt.active) pointSet(pt.a, pt.a);
+  ptEnd();
+}, { passive: false });
 wrap.addEventListener('touchcancel', dragEnd);
 grid.addEventListener('pointerdown', (e) => {
   if (e.pointerType !== 'mouse' || e.button !== 0 || e.shiftKey || rz) return;
   const td = e.target.closest('td');
   if (!td) return;
+  if (pointable(td)) { // armando una fórmula (v0.0.23): el campo no pierde el foco
+    e.preventDefault();
+    pt = { a: { r: +td.dataset.r, c: +td.dataset.c }, mouse: true };
+    pointSet(pt.a, pt.a);
+    return;
+  }
   dragEnd();
   drag = { r: +td.dataset.r, c: +td.dataset.c, x: e.clientX, y: e.clientY, active: false, mouse: true };
 });
 window.addEventListener('pointermove', (e) => {
+  if (pt && pt.mouse) {
+    if (!(e.buttons & 1)) { ptEnd(); return; }
+    const hit = cellAt(e.clientX, e.clientY);
+    if (hit) pointSet(pt.a, hit);
+    return;
+  }
   if (!drag || !drag.mouse) return;
   if (!(e.buttons & 1)) { dragEnd(); return; }
   if (!drag.active) {
@@ -1069,7 +1173,7 @@ window.addEventListener('pointermove', (e) => {
   }
   dragTo(e.clientX, e.clientY);
 });
-window.addEventListener('pointerup', () => { if (drag && drag.mouse) dragEnd(); });
+window.addEventListener('pointerup', () => { if (pt && pt.mouse) ptEnd(); if (drag && drag.mouse) dragEnd(); });
 
 // ---------- Copiar, cortar y pegar (1e-2) ----------
 // Al portapapeles del sistema va texto con tabuladores (como Excel y Google Sheets): se puede pegar allá y
@@ -1139,13 +1243,20 @@ async function pasteSel(textFromEvent) {
   const R = rect();
   const selH = R.r2 - R.r1 + 1; const selW = R.c2 - R.c1 + 1;
   // Si el rango elegido es múltiplo de lo copiado (por ejemplo, un valor sobre varias celdas), se repite
-  const tile = isRange() && selH % h === 0 && selW % w === 0;
+  const cutFrom = src.cut;
+  const tile = !cutFrom && isRange() && selH % h === 0 && selW % w === 0; // lo cortado se pega una vez (sin repetir)
   const H = tile ? selH : h; const W = tile ? selW : w;
   if (R.r1 + H > 10000 || R.c1 + W > 702) { snack('No entra: se pasa del tamaño permitido'); return; }
-  const cutFrom = src.cut;
   const dest = { r1: R.r1, c1: R.c1, r2: R.r1 + H - 1, c2: R.c1 + W - 1 };
+  // Mover dentro de la misma planilla (v0.0.23): las fórmulas que apuntan a lo movido lo siguen (como Excel)
+  const mv = cutFrom && cutFrom.id === sheet.id ? { src: cutFrom, dr: dest.r1 - cutFrom.r1, dc: dest.c1 - cutFrom.c1 } : null;
   withUndo(`Pegado en ${rectName(dest)}${cutFrom && cutFrom.id !== sheet.id ? ' (de otra planilla: el original queda)' : ''}`, () => {
-    if (cutFrom && cutFrom.id === sheet.id) {
+    if (mv) {
+      for (const [k, v] of Object.entries(sheet.cells)) {
+        if (!isFormula(v)) continue;
+        const p = parseRef(k);
+        if (p && !inRect(p.r, p.c, cutFrom) && !inRect(p.r, p.c, dest)) { const nv = moveRefs(v, cutFrom, mv.dr, mv.dc); if (nv !== v) sheet.cells[k] = nv; }
+      }
       for (let r = cutFrom.r1; r <= cutFrom.r2; r++) {
         for (let c = cutFrom.c1; c <= cutFrom.c2; c++) { delete sheet.cells[ref(r, c)]; delete sheet.styles[ref(r, c)]; }
       }
@@ -1156,6 +1267,7 @@ async function pasteSel(textFromEvent) {
         let v = (src.vals[i % h] || [])[j % w] ?? '';
         // Fórmula copiada en la app: las referencias relativas se corren como Excel (cortar = mover: quedan igual)
         if (isFormula(v) && src.from && !cutFrom) v = offsetRefs(v, R.r1 + i - (src.from.r + (i % h)), R.c1 + j - (src.from.c + (j % w)));
+        else if (isFormula(v) && mv) v = moveRefs(v, cutFrom, mv.dr, mv.dc); // lo movido: sus referencias a lo movido también
         if (v === '') delete sheet.cells[k]; else sheet.cells[k] = v;
         if (src.sty) { const st = (src.sty[i % h] || [])[j % w]; if (st) sheet.styles[k] = JSON.parse(JSON.stringify(st)); else delete sheet.styles[k]; }
       }
@@ -1176,6 +1288,130 @@ document.addEventListener('paste', (e) => {
   e.preventDefault();
   pasteSel(e.clipboardData.getData('text/plain'));
 });
+
+// ---------- Rellenar (paso 4b-2, v0.0.23) ----------
+// Cuadradito en la esquina de abajo a la derecha de la selección: arrastrarlo hacia abajo o a la derecha copia lo
+// elegido en las celdas nuevas y sigue las series (números, fechas, «Item 1» → «Item 2»; ver relleno.js); las fórmulas
+// se corren como al copiar y pegar, y el formato va con ellas. «Rellenar hacia abajo / a la derecha» (Más… y Ctrl+D /
+// Ctrl+R) copia la primera fila/columna del rango en las demás (sin series, como Excel); con una sola fila, la de arriba.
+const fillH = $('fill-h');
+function placeFill() {
+  if (!sheet || view !== 'tabla' || editing || isRO() || fd || (drag && drag.active)) { if (!fd) fillH.hidden = true; return; }
+  const R = rect(); const td = cellEl(R.r2, R.c2);
+  if (!td) { fillH.hidden = true; return; }
+  const b = wrap.getBoundingClientRect(); const q = td.getBoundingClientRect();
+  fillH.style.left = `${q.right - b.left - wrap.clientLeft + wrap.scrollLeft}px`;
+  fillH.style.top = `${q.bottom - b.top - wrap.clientTop + wrap.scrollTop}px`;
+  fillH.hidden = false;
+}
+// R: lo de origen; axis 'r' (abajo, hasta la fila end) o 'c' (a la derecha, hasta la columna end)
+function fillRange(R, axis, end, { series = true, after = null } = {}) {
+  if (isRO()) { roNotice(); return; }
+  const last = axis === 'r' ? R.r2 : R.c2;
+  const n = end - last;
+  if (n <= 0) return;
+  const dest = axis === 'r' ? { r1: R.r1, c1: R.c1, r2: end, c2: R.c2 } : { r1: R.r1, c1: R.c1, r2: R.r2, c2: end };
+  const tgt = axis === 'r' ? { ...dest, r1: R.r2 + 1 } : { ...dest, c1: R.c2 + 1 };
+  withUndo(`Rellenado ${rectName(tgt)}`, () => {
+    const h = axis === 'r' ? R.r2 - R.r1 + 1 : R.c2 - R.c1 + 1;
+    const [a, b] = axis === 'r' ? [R.c1, R.c2] : [R.r1, R.r2];
+    for (let L = a; L <= b; L++) {
+      const pos = (i) => (axis === 'r' ? [R.r1 + i, L] : [L, R.c1 + i]);
+      const src = []; const sty = [];
+      for (let i = 0; i < h; i++) { const [r, c] = pos(i); src.push(getCell(r, c)); sty.push(sheet.styles[ref(r, c)] || null); }
+      const out = fillLine(src, n, { series, shift: (v, d) => (axis === 'r' ? offsetRefs(v, d, 0) : offsetRefs(v, 0, d)) });
+      for (let k = 0; k < n; k++) {
+        const [r, c] = pos(h + k); const key = ref(r, c);
+        if (out[k] === '') delete sheet.cells[key]; else sheet.cells[key] = out[k];
+        const st = sty[k % h];
+        if (st) sheet.styles[key] = JSON.parse(JSON.stringify(st)); else delete sheet.styles[key];
+      }
+    }
+    sheet.rows = Math.max(sheet.rows, dest.r2 + 1);
+    sheet.cols = Math.max(sheet.cols, dest.c2 + 1);
+  });
+  const S = after || dest;
+  selectRect(S.r1, S.c1, S.r2, S.c2);
+}
+// Ctrl+D / Ctrl+R y el menú: lo de la primera fila (columna) del rango en las demás; con una sola, desde la de arriba (izquierda)
+function fillDown() {
+  commit();
+  const R = rect();
+  if (R.r2 > R.r1) fillRange({ ...R, r2: R.r1 }, 'r', R.r2, { series: false, after: R });
+  else if (R.r1 > 0) fillRange({ ...R, r1: R.r1 - 1, r2: R.r1 - 1 }, 'r', R.r2, { series: false, after: R });
+  else snack('No hay nada arriba para copiar');
+}
+function fillRight() {
+  commit();
+  const R = rect();
+  if (R.c2 > R.c1) fillRange({ ...R, c2: R.c1 }, 'c', R.c2, { series: false, after: R });
+  else if (R.c1 > 0) fillRange({ ...R, c1: R.c1 - 1, c2: R.c1 - 1 }, 'c', R.c2, { series: false, after: R });
+  else snack('No hay nada a la izquierda para copiar');
+}
+// Arrastre del cuadradito (Pointer Events con captura: anda igual con el dedo y con el mouse; sin esperar)
+let fd = null; // { R, x0, y0, x, y, moved, to: { axis, end } | null, raf }
+function paintFillPreview() {
+  grid.querySelectorAll('td.fl').forEach((x) => x.classList.remove('fl'));
+  if (!fd || !fd.to) return;
+  const R = fd.R;
+  const T = fd.to.axis === 'r' ? { r1: R.r2 + 1, r2: fd.to.end, c1: R.c1, c2: R.c2 } : { r1: R.r1, r2: R.r2, c1: R.c2 + 1, c2: fd.to.end };
+  for (let r = T.r1; r <= T.r2; r++) for (let c = T.c1; c <= T.c2; c++) cellEl(r, c)?.classList.add('fl');
+}
+function fillTrack() {
+  const hit = cellAt(fd.x, fd.y);
+  if (!hit) return;
+  const R = fd.R; const dy = hit.r - R.r2; const dx = hit.c - R.c2;
+  const to = dy > 0 && dy >= dx ? { axis: 'r', end: hit.r } : dx > 0 ? { axis: 'c', end: hit.c } : null;
+  if (JSON.stringify(to) === JSON.stringify(fd.to)) return;
+  fd.to = to;
+  paintFillPreview();
+  if (to) nameBox.value = `${rectName(R)} → ${to.axis === 'r' ? `fila ${to.end + 1}` : `columna ${colName(to.end)}`}`;
+}
+function fillScroll() {
+  if (!fd) return;
+  const b = wrap.getBoundingClientRect(); const E = 36;
+  let dx = 0; let dy = 0;
+  if (fd.y > b.bottom - E) dy = Math.min(E, fd.y - (b.bottom - E)) / 2;
+  if (fd.x > b.right - E) dx = Math.min(E, fd.x - (b.right - E)) / 2;
+  if (dx) wrap.scrollLeft += dx;
+  if (dy) wrap.scrollTop += dy;
+  if (dx || dy) fillTrack();
+  fd.raf = requestAnimationFrame(fillScroll);
+}
+function fillStop() {
+  if (!fd) return null;
+  const x = fd; fd = null;
+  if (x.raf) cancelAnimationFrame(x.raf);
+  fillH.classList.remove('drag');
+  grid.querySelectorAll('td.fl').forEach((el) => el.classList.remove('fl'));
+  ignoreClick = Date.now() + 200;
+  return x;
+}
+fillH.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  e.preventDefault(); e.stopPropagation();
+  if (isRO()) { roNotice(); return; }
+  try { fillH.setPointerCapture(e.pointerId); } catch { /* nada */ }
+  fd = { R: rect(), x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, moved: false, to: null, raf: 0 };
+  fillH.classList.add('drag');
+});
+fillH.addEventListener('pointermove', (e) => {
+  if (!fd) return;
+  fd.x = e.clientX; fd.y = e.clientY;
+  if (!fd.moved && Math.hypot(fd.x - fd.x0, fd.y - fd.y0) < 6) return;
+  fd.moved = true;
+  fillTrack();
+  if (!fd.raf) fd.raf = requestAnimationFrame(fillScroll);
+});
+fillH.addEventListener('pointerup', () => {
+  const x = fillStop();
+  if (!x) return;
+  if (x.to) fillRange(x.R, x.to.axis, x.to.end);
+  else { paintSelection(); if (!x.moved) snack('Arrastrá el cuadradito hacia abajo o a la derecha para rellenar'); }
+});
+fillH.addEventListener('pointercancel', () => { if (fillStop()) paintSelection(); });
+fillH.addEventListener('contextmenu', (e) => e.preventDefault());
+window.addEventListener('resize', () => placeFill());
 
 // ---------- Alineación de celdas (v0.0.15) ----------
 // Horizontal (automática / izquierda / centro / derecha), vertical (arriba / medio / abajo) y «Ajustar texto», sobre la
@@ -1397,7 +1633,7 @@ function setZoom(z, cx, cy, { keep = true } = {}) {
   if (k === 'g') { zg = z; wrap.style.setProperty('--zg', z); } else { zr = z; reporte.style.setProperty('--zr', z); }
   const f = z / z0;
   box.scrollLeft = Math.max(0, ax * f - cx); box.scrollTop = Math.max(0, ay * f - cy);
-  if (k === 'g') { applyFreeze(); if (editing && !cellEd.hidden) placeEditor(); } else fixHeadTops();
+  if (k === 'g') { applyFreeze(); if (editing && !cellEd.hidden) placeEditor(); placeFill(); } else fixHeadTops();
   paintZoom();
   if (keep) saveZoom();
 }
@@ -2841,6 +3077,8 @@ const KEYS = [
     ['Ctrl+A', 'Elegir todo'],
     ['Ctrl+C · X · V', 'Copiar · Cortar · Pegar (también con Excel)'],
     ['Ctrl+B · I · U', 'Negrita · Cursiva · Subrayado'],
+    ['Ctrl+D · Ctrl+R', 'Rellenar hacia abajo · a la derecha'],
+    ['Escribiendo «=…»: clic en una celda', 'Meterla en la fórmula (arrastrar: un rango)'],
     ['Ctrl+Mayús+L · E · R', 'Alinear a la izquierda · centro · derecha'],
     ['Tecla de menú · clic derecho', 'Menú de la celda'],
   ]],
@@ -2995,7 +3233,7 @@ function showVersion() {
   const r = release;
   const dev = deviceInfo();
   openDialog(`Planillas v${APP_VERSION}`, `
-    <p>${isNative ? 'App Android' : document.documentElement.classList.contains('pwa') ? 'App instalada (web)' : 'Versión web'} · prueba de concepto (paso 10)</p>
+    <p>${isNative ? 'App Android' : document.documentElement.classList.contains('pwa') ? 'App instalada (web)' : 'Versión web'} · prueba de concepto (paso 4b-2)</p>
     <p>Fecha de la versión: ${r && r.tag === `v${APP_VERSION}` ? esc(formatDate(r.fileDate)) : 'sin datos'}</p>
     ${r && isNewer(r.tag) ? `<p><b>Hay una versión nueva: ${esc(r.tag)}</b></p>` : ''}
     ${dev ? `<p>Equipo: ${esc(dev)}</p>` : ''}
