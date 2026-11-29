@@ -418,6 +418,11 @@ body.resizing.rz-fila, body.resizing.rz-fila * { cursor: row-resize !important; 
 .cta-acts .text-btn, .cta-btn { white-space: nowrap; }
 .cta-btn { border: 0; background: var(--verde); color: #fff; font-weight: 600; padding: 9px 18px; border-radius: 20px; }
 .cta-btn.danger { background: #B3261E; }
+/* v0.0.20: «Continuar con Google» (botón blanco con la G de colores, como pide Google) */
+.cta-acts.g { justify-content: stretch; margin-top: 12px; }
+.cta-btn.google { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 10px; background: #fff; color: #1f1f1f; border: 1px solid #747775; font-weight: 500; }
+.cta-o { display: flex; align-items: center; gap: 8px; margin: 10px 0 2px; color: #666; font-size: 13px; }
+.cta-o::before, .cta-o::after { content: ''; flex: 1; border-top: 1px solid #ddd; }
 .cta-btn:disabled, .cta-form .text-btn:disabled, .cta-form .menu-item:disabled { opacity: .55; }
 .cta-quien { display: flex; align-items: center; gap: 12px; }
 .cta-quien small { color: var(--texto-2); word-break: break-all; }

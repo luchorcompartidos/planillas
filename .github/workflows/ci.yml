@@ -150,11 +150,22 @@ jobs:
           grep -n "versionCode\|versionName" android/app/build.gradle
       - name: Ícono, atrapador de cierres y arreglo de status-bar para Android 5
         run: python3 android-extra/patch-android.py
+      - name: Firebase e inicio de sesión con Google (v0.0.20, como ANote...)
+        run: |
+          cp config/google-services.json android/app/google-services.json
+          # El plugin de autenticación necesita incluir el proveedor de Google
+          sed -i 's/^ext {/ext {\n    rgcfaIncludeGoogle = true/' android/variables.gradle
+          grep -q "rgcfaIncludeGoogle" android/variables.gradle || { echo "::error::No se pudo activar Google en variables.gradle"; exit 1; }
+          grep -q "com.google.gms:google-services" android/build.gradle || echo "::warning::android/build.gradle no tiene el plugin google-services"
       - name: Mínimo Android 5.0 (API 21) para tablets viejas
         run: |
           # Un solo APK para todos: Capacitor 7 y sus plugins toman el mínimo de variables.gradle (por defecto 23 = Android 6)
           sed -i -E 's/minSdkVersion = [0-9]+/minSdkVersion = 21/' android/variables.gradle
           grep -q "minSdkVersion = 21" android/variables.gradle || { echo "::error::No se pudo bajar minSdkVersion a 21"; exit 1; }
+          # firebase-auth 23.x pide Android 6 (API 23); la 22.3.1 es la última de la serie 22 (pide API 19).
+          # Con skipNativeAuth el inicio de sesión lo hace el SDK web: la parte nativa solo trae la credencial de Google.
+          sed -i 's/^ext {/ext {\n    firebaseAuthVersion = "22.3.1"/' android/variables.gradle
+          grep -q 'firebaseAuthVersion = "22.3.1"' android/variables.gradle || { echo "::error::No se pudo fijar firebaseAuthVersion"; exit 1; }
           # Cordova (puente de Capacitor; Planillas no usa plugins de Cordova) declara API 22: se acepta igual con overrideLibrary
           MANIFEST=android/app/src/main/AndroidManifest.xml
           grep -q 'xmlns:tools' "$MANIFEST" || sed -i 's#<manifest xmlns:android="http://schemas.android.com/apk/res/android"#<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools"#' "$MANIFEST"

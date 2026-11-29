@@ -5,7 +5,11 @@
 // una sesión (marca CUENTA_KEY), así una app sin cuenta no carga nada de Firebase al arrancar.
 // Nube (v0.0.10): con la sesión iniciada se carga nube.js (Firestore) y las planillas de la cuenta se sincronizan.
 // v0.0.11: compartir (en nube.js y main.js) y «cerrar sesión en todos los dispositivos» del administrador de ANote...
+// v0.0.20: «Continuar con Google» (como ANote...), aviso de la Verificación en 2 Pasos y cierre de una sesión de Google
+// si la cuenta pasó a «Contraseña propia» en ANote....
 const CUENTA_KEY = 'planillas-cuenta'; // correo de la sesión abierta (solo para saber si cargar Firebase al abrir)
+const TIP_2SV_KEY = 'planillas-tip-2pasos'; // 'off' = «No volver a mostrar» el aviso de la Verificación en 2 Pasos
+const TWOSV_URL = 'https://myaccount.google.com/signinoptions/twosv';
 
 let A = null; // módulo cuenta.js (cargado)
 let N = null; // módulo nube.js (cargado con la sesión iniciada)
@@ -17,6 +21,7 @@ let leaving = false; // «Cerrar sesión» en curso (la nube ya se paró y limpi
 const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const lsSet = (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch { /* nada */ } };
 
+const ICON_GOOGLE = '<svg viewBox="0 0 48 48" width="20" height="20" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.6 13.2l7.9 6.2C12.4 13.7 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.1 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.4c-.5 2.9-2.1 5.3-4.6 7l7.2 5.6c4.2-3.9 7.1-9.6 7.1-17.1z"/><path fill="#FBBC05" d="M10.5 28.6c-.5-1.4-.8-3-.8-4.6s.3-3.2.8-4.6l-7.9-6.2C.9 16.6 0 20.2 0 24s.9 7.4 2.6 10.8l7.9-6.2z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.2-5.6c-2 1.4-4.7 2.3-8.7 2.3-6.3 0-11.6-4.2-13.5-9.9l-7.9 6.2C6.6 42.6 14.6 48 24 48z"/></svg>';
 const ICON_PERSONA = '<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><circle cx="12" cy="8.2" r="3.9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M4.5 20.2c.9-3.9 3.9-5.9 7.5-5.9s6.6 2 7.5 5.9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
 
 async function load() {
@@ -29,16 +34,31 @@ async function load() {
       ready = true;
       lsSet(CUENTA_KEY, u ? (u.email || '?') : null);
       paintButton();
-      if (u) startNube(u); else if (N && !leaving) N.stop();
+      if (u) starting = startNube(u); else { gate = null; if (N && !leaving) N.stop(); }
       if (first) { first = false; resolve(); }
     });
   });
   return A;
 }
 
+// Se revisa una vez por sesión (uid + con qué entró) si es de Google en una cuenta que pasó a contraseña propia.
+let gate = null; // { key, p: Promise<boolean> }
+let starting = null; // startNube en curso (incluye la pregunta de subir las planillas locales)
+function checkGate(u) {
+  if (!gate || gate.key !== u.uid) {
+    gate = { key: u.uid, p: (async () => {
+      if (!N) N = await import('./nube.js');
+      const prov = await A.signInProvider(u);
+      return N.googleBlocked(u, prov);
+    })().catch(() => false) };
+  }
+  return gate.p;
+}
+
 async function startNube(u) {
   try {
     if (!N) N = await import('./nube.js');
+    if (await checkGate(u)) { if (user && user.uid === u.uid) await blockedSignOut(); return; }
     if (user && user.uid === u.uid) await N.start(u, { ...ui.nube, revoked: forcedSignOut });
   } catch (e) {
     console.warn('Nube', e);
@@ -64,6 +84,23 @@ async function forcedSignOut() {
     ui.openDialog('Sesión cerrada', '<p>El administrador de ANote... cerró tu sesión en todos tus dispositivos (es la misma cuenta). Las planillas de tu cuenta siguen en la nube: volvé a entrar para verlas.</p>',
       [{ label: 'Cerrar', value: null }]);
   } finally { forcing = false; leaving = false; }
+}
+
+// Sesión de Google en una cuenta que en ANote... pasó a «Contraseña propia»: las reglas ya la rechazan. Se cierra sin
+// tocar las planillas (como una sesión que se cerró sola): vuelven al entrar con el correo y la contraseña.
+async function blockedSignOut() {
+  if (forcing) return;
+  forcing = true;
+  try {
+    try { await A.signOutUser(); } catch { /* nada */ }
+    user = null; gate = null; paintButton();
+    ui.openDialog('Entrá con tu contraseña', '<p>Tu cuenta pasó a la <b>contraseña propia de ANote...</b> (⋮ Menú → Seguridad de la cuenta), así que ya no se puede entrar con Google. Entrá con el correo y la contraseña de ANote... (es la misma cuenta).</p>',
+      [{ label: 'Cerrar', value: null }]);
+    const go = document.createElement('button');
+    go.type = 'button'; go.className = 'text-btn'; go.textContent = 'Iniciar sesión';
+    go.addEventListener('click', () => showLogin());
+    ui.$('dialog-actions').prepend(go);
+  } finally { forcing = false; }
 }
 
 const shownName = (u) => (u.displayName || '').trim() || (u.email || '').split('@')[0];
@@ -115,7 +152,8 @@ async function busy(btn, label, fn) {
   setErr('');
   try { await fn(); } catch (e) {
     console.warn(e);
-    setErr(A ? A.authErrorMessage(e) : `No se pudo cargar el inicio de sesión: ${e?.message || e}`);
+    const m = A ? A.authErrorMessage(e) : `No se pudo cargar el inicio de sesión: ${e?.message || e}`;
+    if (m) setErr(m); // null: cerró la ventana de Google, no hace falta avisar
   } finally {
     if (btn.isConnected) { btns.forEach((b) => { b.disabled = false; }); btn.textContent = old; }
   }
@@ -129,17 +167,18 @@ function enterSubmits(f, btn) {
 }
 const focusFirst = (f) => { const i = f.querySelector('input:not([type="checkbox"])'); if (i) i.focus(); };
 
-const NOTA_CUENTA = '<p class="dialog-sub">Opcional. Es la misma cuenta de ANote... (con correo y contraseña). Con la sesión iniciada, tus planillas se guardan en tu cuenta y las ves en todos tus dispositivos. Sin iniciar sesión, Planillas anda igual y las planillas quedan solo en este dispositivo.</p>';
+const NOTA_CUENTA = '<p class="dialog-sub">Opcional. Es la misma cuenta de ANote... (con Google o con correo y contraseña). Con la sesión iniciada, tus planillas se guardan en tu cuenta y las ves en todos tus dispositivos. Sin iniciar sesión, Planillas anda igual y las planillas quedan solo en este dispositivo.</p>';
 
 // ---------- Entrar ----------
 function showLogin(email = lsGet('planillas-cuenta-ultimo') || '') {
   const f = form('Iniciar sesión', `${NOTA_CUENTA}
+    <div class="cta-acts g"><button class="cta-btn google" id="cta-google" type="button">${ICON_GOOGLE}<span>Continuar con Google</span></button></div>
+    <p class="cta-o"><span>o con correo y contraseña</span></p>
     ${field('cta-mail', 'Correo', 'email', email, 'autocomplete="username" autocapitalize="off" spellcheck="false" inputmode="email"')}
     ${pwField('cta-pass', 'Contraseña', 'current-password')}
     ${showPw}
     <div class="cta-acts"><button class="cta-btn" id="cta-go" type="button">Entrar</button></div>
-    <div class="cta-links"><button class="text-btn" id="cta-new" type="button">Crear cuenta</button><button class="text-btn" id="cta-forgot" type="button">Olvidé mi contraseña</button></div>
-    <p class="dialog-sub">¿En ANote... entrás con Google? En Planillas, el inicio con Google llega en una próxima versión. Mientras tanto, podés pasar a «Contraseña propia» desde ANote... (⋮ Menú → Seguridad de la cuenta) y entrar acá con ese correo.</p>`);
+    <div class="cta-links"><button class="text-btn" id="cta-new" type="button">Crear cuenta</button><button class="text-btn" id="cta-forgot" type="button">Olvidé mi contraseña</button></div>`);
   wireShowPw(f);
   const go = ui.$('cta-go');
   go.addEventListener('click', () => busy(go, 'Entrando…', async () => {
@@ -153,6 +192,17 @@ function showLogin(email = lsGet('planillas-cuenta-ultimo') || '') {
     if (A.currentUser() && !A.currentUser().emailVerified) setTimeout(showAccount, 300);
   }));
   enterSubmits(f, go);
+  const g = ui.$('cta-google');
+  g.addEventListener('click', () => busy(g, 'Abriendo Google…', async () => {
+    await load();
+    await A.signInGoogle();
+    const u = A.currentUser();
+    if (!u || (await checkGate(u))) return; // startNube cierra la sesión y lo explica
+    ui.closeDialog();
+    ui.snack(`Sesión iniciada con Google: ${u.email || ''}`);
+    // El aviso, después de la pregunta de subir las planillas (si la hay) y sin tapar otro diálogo
+    if (lsGet(TIP_2SV_KEY) !== 'off') Promise.resolve(starting).then(() => whenNoDialog(() => { if (user && user.uid === u.uid) show2sv({ first: true }); }));
+  }));
   ui.$('cta-new').addEventListener('click', () => showSignUp(val('cta-mail').trim()));
   ui.$('cta-forgot').addEventListener('click', () => showForgot(val('cta-mail').trim()));
   if (email) ui.$('cta-pass').focus(); else focusFirst(f);
@@ -166,7 +216,7 @@ function showSignUp(email = '') {
     ${pwField('cta-pass', 'Contraseña (10 caracteres o más, con letras y números)', 'new-password')}
     ${pwField('cta-pass2', 'Repetir la contraseña', 'new-password')}
     ${showPw}
-    <p class="dialog-sub">Usá una contraseña que no uses en otro lado (la cuenta con contraseña es de un solo factor). Te vamos a mandar un correo para verificar que es tuyo (mirá también en spam).</p>
+    <p class="dialog-sub">Usá una contraseña que no uses en otro lado (la cuenta con contraseña es de un solo factor). Te vamos a mandar un correo para verificar que es tuyo (mirá también en spam). ¿Es un correo de Gmail? Mejor volvé y tocá «Continuar con Google» (no hace falta otra contraseña; además, si después entrás con Google sin haber verificado el correo, Firebase borra esta contraseña).</p>
     <div class="cta-acts"><button class="text-btn" id="cta-back" type="button">Ya tengo cuenta</button><button class="cta-btn" id="cta-go" type="button">Crear cuenta</button></div>`);
   wireShowPw(f);
   const go = ui.$('cta-go');
@@ -217,7 +267,10 @@ function showForgot(email = '') {
 async function showAccount({ created = false } = {}) {
   if (!user) { showLogin(); return; }
   const u = user;
-  const verif = u.emailVerified
+  const google = A.hasGoogle(u) && !A.hasPassword(u);
+  const verif = google
+    ? '<p class="cta-ok">✓ Entrás con Google</p>'
+    : u.emailVerified
     ? '<p class="cta-ok">✓ Correo verificado</p>'
     : `<p class="cta-warn"><b>Falta verificar el correo.</b> ${created ? 'Te mandamos un correo' : 'Buscá el correo que te mandamos'} con el link (mirá también en spam). Hasta verificarlo no vas a poder ver las planillas que te compartan.</p>
        <div class="cta-links"><button class="text-btn" id="cta-verif-ok" type="button">Ya lo verifiqué</button><button class="text-btn" id="cta-verif-again" type="button">Reenviar el correo</button></div>`;
@@ -228,6 +281,7 @@ async function showAccount({ created = false } = {}) {
     <div class="cta-menu">
       <button class="menu-item" id="cta-name" type="button">Cambiar el nombre visible</button>
       ${A.hasPassword(u) ? '<button class="menu-item" id="cta-pw" type="button">Cambiar la contraseña</button>' : ''}
+      ${A.hasGoogle(u) ? '<button class="menu-item" id="cta-2sv" type="button">Seguridad de la cuenta de Google</button>' : ''}
       <button class="menu-item danger" id="cta-out" type="button">Cerrar sesión</button>
     </div>`);
   void f;
@@ -246,7 +300,31 @@ async function showAccount({ created = false } = {}) {
   ui.$('cta-name').addEventListener('click', showName);
   const pw = ui.$('cta-pw');
   if (pw) pw.addEventListener('click', showChangePw);
+  const sv = ui.$('cta-2sv');
+  if (sv) sv.addEventListener('click', () => show2sv());
   ui.$('cta-out').addEventListener('click', confirmSignOut);
+}
+
+// Corre fn cuando no hay ningún diálogo abierto (mira cada medio segundo, hasta 2 minutos).
+function whenNoDialog(fn, tries = 240) {
+  setTimeout(() => {
+    const d = ui.$('dialog');
+    if (!d || d.hidden) fn(); else if (tries > 0) whenNoDialog(fn, tries - 1);
+  }, 400);
+}
+
+// ---------- Aviso de seguridad para cuentas de Google: Verificación en 2 Pasos (como ANote...) ----------
+function show2sv({ first = false } = {}) {
+  form('Seguridad de tu cuenta', `
+    <p><b>Recomendado: activá la Verificación en 2 Pasos de Google</b>, con <b>aviso en el celular</b> o con <b>llave de acceso</b> (mejor que con SMS). Así, aunque alguien averigüe tu contraseña de Google, no puede entrar a tu cuenta ni a tus planillas.</p>
+    <p class="dialog-sub">Activala también en el <b>correo de recuperación</b> de tu cuenta de Google. Planillas no puede saber si ya la tenés activada: es solo un aviso. Si preferís no depender de Google, en ANote... podés pasar a «Contraseña propia» (⋮ Menú → Seguridad de la cuenta); después, en Planillas, se entra con ese correo y esa contraseña.</p>
+    <div class="cta-links"><a class="text-btn" id="cta-2sv-go" href="${TWOSV_URL}" target="_blank" rel="noopener">Abrir la Verificación en 2 Pasos de Google</a></div>
+    <div class="cta-acts">${first ? '<button class="text-btn" id="cta-never" type="button">No volver a mostrar</button>' : '<button class="text-btn" id="cta-back" type="button">Volver</button>'}<button class="cta-btn" id="cta-go" type="button">Entendido</button></div>`);
+  ui.$('cta-go').addEventListener('click', () => ui.closeDialog());
+  const never = ui.$('cta-never');
+  if (never) never.addEventListener('click', () => { lsSet(TIP_2SV_KEY, 'off'); ui.closeDialog(); ui.snack('Lo podés ver desde Mi cuenta → Seguridad de la cuenta de Google'); });
+  const back = ui.$('cta-back');
+  if (back) back.addEventListener('click', () => showAccount());
 }
 
 function showName() {
@@ -314,7 +392,7 @@ async function confirmSignOut() {
     try {
       const ids = N ? await N.leave() : [];
       await A.signOutUser();
-      user = null; paintButton();
+      user = null; gate = null; paintButton();
       ui.closeDialog();
       if (ui.nube) await ui.nube.removedMany(ids);
       ui.snack('Sesión cerrada');

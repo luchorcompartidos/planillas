@@ -8,6 +8,8 @@
 # una copia en JavaScript de las reglas (firestore-planillas.rules) con la cuenta de cada pedido; POST /__fs/put escribe
 # sin reglas (como la consola de Firebase, por ejemplo control/{uid}).
 # ExcelJS sale del paquete que arma pruebas/xlsx/correr.sh (/tmp/xb/exceljs.mjs); jszip de /opt/npm-tools.
+# Google (v0.0.20): @capacitor-firebase/authentication simulado (capfb-simulado.mjs); el servidor sabe con qué entró cada
+# pedido (provider) y, como signedIn() de ANote..., rechaza todo a una sesión de Google si security/{uid}.passwordOnly.
 # Yjs (v0.0.14): su código fuente y el de lib0 bajados con git clone a /tmp/ynm/node_modules (no traen dist).
 set -e
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -25,6 +27,7 @@ NODE_PATH=/tmp/ynm/node_modules "$ESB" $REPO/src/main.js --bundle --format=esm -
   --target=chrome94 --define:__APP_VERSION__='"0.0.4-prueba"' $A \
   --alias:firebase/app=$REPO/pruebas/app/firebase-simulado.mjs --alias:firebase/auth=$REPO/pruebas/app/firebase-simulado.mjs \
   --alias:firebase/firestore=$REPO/pruebas/app/firestore-simulado.mjs \
+  --alias:@capacitor-firebase/authentication=$REPO/pruebas/app/capfb-simulado.mjs \
   --alias:yjs=/tmp/ynm/node_modules/yjs/src/index.js --alias:exceljs=/tmp/xb/exceljs.mjs --alias:jszip=/opt/npm-tools/node_modules/jszip/dist/jszip.min.js
 # Para que las pruebas lean el contenido Yjs de la nube simulada (v0.0.14): src/hoja-y.js para Node
 NODE_PATH=/tmp/ynm/node_modules "$ESB" $REPO/src/hoja-y.js --bundle --platform=node --format=esm \
@@ -64,6 +67,7 @@ function canRead(path, d, A) {
   if (!A) return false;
   const s = path.split('/');
   if (s[0] === 'control') return s[1] === A.uid;
+  if (s[0] === 'security') return s[1] === A.uid; // la marca de ANote... (la lee el propio usuario, aun con Google)
   if (s[0] === 'sheets' && s.length === 2) return (d.memberIds || []).includes(A.uid);
   if (s[0] === 'sheets' && s[2] === 'parts') { const p = fs[`sheets/${s[1]}`]; return !!p && (p.memberIds || []).includes(A.uid); }
   if (s[0] === 'sheetInvites') return (A.verified && d.email === A.email) || d.from === A.uid;
@@ -117,6 +121,8 @@ async function fsApi(q, r, u) {
   if (a === 'dump') return json(r, fs);
   if (a === 'put') { const b = await body(q); fs[b.path] = b.data; return json(r, { ok: 1 }); } // desde la prueba (como la consola)
   if (deny) return json(r, { error: 'permission-denied' });
+  // blockedGoogle() de ANote...: sesión de Google en una cuenta que pasó a contraseña propia (salvo leer su marca)
+  if (A && A.provider === 'google.com' && fs[`security/${A.uid}`]?.passwordOnly && !(a === 'doc' && g('path') === `security/${A.uid}`)) return json(r, { error: 'permission-denied' });
   if (a === 'doc') {
     const p = g('path'); const d = fs[p] ?? null;
     if (d && !canRead(p, d, A)) return json(r, { error: 'permission-denied' });

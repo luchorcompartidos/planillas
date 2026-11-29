@@ -1,4 +1,4 @@
-// Planillas — Etapa 2c-2 (v0.0.19): Deshacer / Rehacer general (historial.js): cada edición propia (celdas, formato,
+// Planillas — Paso 8 (v0.0.20): inicio de sesión con Google (cuenta.js, cuenta-ui.js). Antes, Etapa 2c-2 (v0.0.19): Deshacer / Rehacer general (historial.js): cada edición propia (celdas, formato,
 // anchos, altos, inmovilizar, insertar/borrar, pegar, Ficha, Reporte) con ↶ ↷ en la barra verde y Ctrl+Z / Ctrl+Y;
 // lo que llega de otro dispositivo o persona no se deshace (y si cambió después lo mismo, se saltea con aviso).
 // Etapa 4a (v0.0.18): fórmulas (motor propio en formulas.js: texto que empieza con «=», nombres en castellano

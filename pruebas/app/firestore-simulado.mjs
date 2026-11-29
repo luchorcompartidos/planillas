@@ -18,7 +18,7 @@ function authNow() {
   try {
     const m = JSON.parse(localStorage.getItem('fb-sim-sesion'));
     const a = (JSON.parse(localStorage.getItem('fb-sim-cuentas')) || {})[m];
-    return a ? { uid: a.uid, email: m, verified: !!a.verified } : null;
+    return a ? { uid: a.uid, email: m, verified: !!a.verified, provider: JSON.parse(localStorage.getItem('fb-sim-sesion-p')) || 'password' } : null;
   } catch { return null; }
 }
 const clone = (x) => (x == null ? x : JSON.parse(JSON.stringify(x)));

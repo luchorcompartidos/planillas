@@ -116,6 +116,22 @@ async function localFiles() {
 }
 
 // ---------- Arranque y cierre ----------
+function ensureDb() {
+  if (!db) db = initializeFirestore(fbApp(), { localCache: memoryLocalCache() });
+  return db;
+}
+
+// v0.0.20: ¿sesión de Google en una cuenta que en ANote... pasó a «Contraseña propia»? (security/{uid}.passwordOnly,
+// la marca de ANote...). Las reglas ya rechazan todo con esa sesión (signedIn() de ANote...): hay que cerrarla.
+// Sin conexión o si no se puede leer: false (no se cierra la sesión por las dudas).
+export async function googleBlocked(user, provider) {
+  if (provider !== 'google.com') return false;
+  try {
+    const d = await getDoc(doc(ensureDb(), 'security', user.uid));
+    return !!(d.exists() && d.data()?.passwordOnly);
+  } catch { return false; }
+}
+
 export async function start(user, helpers) {
   if (uid === user.uid) return;
   if (uid) stop();
@@ -126,7 +142,7 @@ export async function start(user, helpers) {
   meta = loadMeta(uid);
   first = true;
   state = { error: '', synced: false };
-  if (!db) db = initializeFirestore(fbApp(), { localCache: memoryLocalCache() });
+  ensureDb();
   // Estado Yjs guardado de cada planilla de la cuenta
   const u = uid;
   ys = new Map(); prevPut = new Map();
