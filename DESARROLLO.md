@@ -29,7 +29,7 @@
   - **Solo lo propio:** lo que llega de otro dispositivo o persona no entra al historial; si cambió después lo mismo que se quiere deshacer, eso se saltea con aviso. Anda igual en planillas con cuenta y sin cuenta.
   - Pruebas: `pruebas/deshacer/historial.mjs` (30 puntos, Node) y `pruebas/app/deshacer.mjs` (con la nube simulada: dos dispositivos), todo OK; las anteriores siguen OK (edición, alinear/zoom, fórmulas, Reporte, 3b, importar/exportar, cuenta, nube, compartir, motor y Yjs).
   - CI y APK a la primera: universal (sin `lib/`), `index.html` del APK dice `v0.0.19`; el `grep` del APK da las mismas cuentas que la v0.0.18 (falsas alarmas). Guía `APK-DISPOSITIVOS-VIEJOS.md` (repo home): Historial; `mapa-apps.md` al día.
-- En curso: el usuario prueba la v0.0.19 (sección 3, paso 7) y lo pendiente de antes; después, lo que elija de los pasos 8 a 11 (o los pendientes de la 2c-1, sección 5).
+- En curso: el usuario prueba la v0.0.19 (sección 3, paso 7) y lo pendiente de antes. **Plan elegido (2026-11-29):** los pasos 8 a 11, **uno por chat nuevo**, en este orden: **8** (Google) → **11** (Windows como **PWA**) → **10** partido en **4b-1** (funciones nuevas) y **4b-2** (tocar celdas para armar la fórmula, rellenar hacia abajo, cortar/pegar que corra las referencias) → **9** partido en **3c-1** (bordes, fuente y tamaño, tipos de columna de la Ficha), **3c-2** (combinar y ordenar) y **3c-3** (varias hojas por archivo y dibujar solo lo visible). Cada una con **Release Patch**. Para retomar: «Seguimos con Planillas, paso X. Leé DESARROLLO.md».
 
 ## 3. Próximos pasos
 1. **Usuario:**
@@ -68,7 +68,7 @@
 8. **Inicio con Google** (paso aparte, cuando el usuario quiera): `@capacitor-firebase/authentication` con `firebaseAuthVersion` 22.3.1 (Android 5), `config/google-services.json` copiado en el CI como en `notas`, con la huella ya cargada (hecho el 2026-11-28). En la web, `signInWithPopup` (necesita el resolver de ventanas: hoy `initializeAuth` no lo carga). Aviso de la Verificación en 2 Pasos, como ANote....
 9. **Etapa 3 (resto) — Formato tipo Excel** (los tipos de campo elegidos a mano completan el tipo detectado de la 3b): **bordes** (lo único del formato que todavía solo se importa: negrita, colores, relleno y formato de número se editan desde la v0.0.18; alineación desde la 3a; anchos/altos desde la 1e), fuente y tamaño de letra, lo de las tablas de ANote... (combinar, ordenar; rangos y copiar/pegar ya están desde la 1e), varias hojas por archivo (inmovilizar ya está desde la 3a) y tipos de columna para la Ficha. Dibujar solo lo visible si la grilla crece mucho (sección 5).
 10. **Etapa 4 (resto) — Más fórmulas** (cuando el usuario quiera): `BUSCARV`/`BUSCARX`, `SUMAR.SI`/`CONTAR.SI`, fechas (`HOY`, `AHORA`, `FECHA`, `DIA`, `MES`, `AÑO`), `CONCAT`/`UNIRCADENAS`, tocar celdas para armar la fórmula, rellenar hacia abajo y que cortar/pegar corra las referencias que apuntan a lo movido (ver sección 5).
-11. **Etapa 5 — Windows** (ver sección 5).
+11. **Etapa 5 — Windows como PWA** (decidido el 2026-11-29): instalable desde Edge/Chrome (manifiesto y service worker ya están; revisar íconos, `display`, botón o aviso «Instalar», atajos de teclado y ventana ancha); el login anda igual que en la web. Va segundo en el orden (después del paso 8).
 
 ## 4. Decisiones tomadas
 - 2026-11-26 App nueva, exclusiva de planillas/archivos con estética tipo Excel, pensada primero para pantallas chicas. Repo `luchorcompartidos/planillas`; el nombre de la app se define después.
@@ -173,6 +173,7 @@
 - 2026-11-28 Botones ↶ ↷ en la **barra verde** (la de la Grilla ya no tiene lugar a 360 px), visibles en las tres vistas; a 400 px o menos la barra junta un poco los botones para que entre el nombre de la planilla. El Deshacer del aviso usa el mismo historial y el aviso se cierra si después hubo otro cambio (v0.0.19).
 - 2026-11-28 No entran al historial: renombrar, la vista elegida (Reporte/Ficha/Grilla), el zoom y los ajustes de «Configurar vista» (tienen su propio Deshacer en el aviso) (v0.0.19).
 
+- 2026-11-29 Pasos 8 a 11 de a uno por chat nuevo (no entraban en un chat: 250–400 % en total), orden 8 → 11 → 10 (4b-1, 4b-2) → 9 (3c-1, 3c-2, 3c-3), cada uno con Release Patch; Windows como **PWA** (elegido por el usuario; el `.exe` costaba 60–100 % y el inicio con Google necesitaba un arreglo aparte).
 ## 5. Pendientes / dudas abiertas
 - [ ] Nombre de la app (y logo).
 - [x] (3a) La alineación en el **Reporte**: hecho en la v0.0.18 (`ha` de cada celda y del título, y «Ajustar texto» de la celda; la vertical no, elegido por el usuario).
@@ -186,7 +187,7 @@
 - [x] Preguntas del usuario del 2026-11-28 (escribir en la celda, copiar/pegar, editar desde el Reporte, anchos/altos a mano): resueltas en la Etapa 1e (v0.0.8).
 - [x] Deshacer/rehacer con Ctrl+Z y de cada edición de celda: hecho en la v0.0.19 (Etapa 2c-2).
 - [x] Vista Reporte: cómo cambiar entre vistas (selector Grilla / Reporte / Ficha arriba) y abrir las importadas en Reporte: decidido y hecho en la v0.0.5.
-- [ ] **Windows:** PWA instalable desde Edge/Chrome (lo más simple; el login anda igual que en la web) vs. `.exe` con Tauri o Electron (el login con Google dentro de una ventana propia necesita un arreglo aparte). Decidir en la Etapa 5.
+- [x] **Windows:** decidido el 2026-11-29: **PWA** instalable desde Edge/Chrome (no `.exe`). Paso 11.
 - [ ] **Inicio con Google** en Planillas (web y APK): paso aparte (sección 3, paso 8). La huella SHA-1 ya está cargada en Firebase y `config/google-services.json` la trae (2026-11-28).
 - [x] **Firebase compartido — no perjudicar a ANote...:** Planillas solo escribe en `sheets/...` y `sheetInvites/...` (v0.0.11); **no** escribe en `directory/{uid}` ni en nada de ANote.... Borrar o inhabilitar un usuario desde Firebase alcanza también a Planillas, y desde la v0.0.11 Planillas **lee** `control/{uid}.revokedAt` («cerrar sesión en todos los dispositivos» del administrador de ANote...; confirmado por el usuario). Cada cambio de reglas lo pega el usuario en la consola. Usa las funciones `signedIn()`, `emailOk()`, `myEmail()` y `changed()` de las reglas de ANote...: si ANote... las cambia de nombre, hay que ajustar el bloque.
 - [x] **Reglas en un solo archivo:** el `firestore.rules` de `notas` trae el bloque de la **v0.0.12** desde ANote... v0.5.2 (2026-11-28, desde el chat de la 2c-1). Si Planillas cambia su bloque, copiarlo también allá **junto con una Release de ANote...** (cambiar `firestore.rules` dispara su CI y republica la web de ANote...).
