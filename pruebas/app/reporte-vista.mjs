@@ -102,7 +102,8 @@ await shot('3-panel-cambios');
 // Columnas: ocultar Estado, mover Importe arriba de Categoría, primera columna no fija
 await setChk('input[data-colvis="3"]', false);
 await page.evaluate(() => document.querySelector('#cfg-body [data-mv="2"][data-d="-1"]').click()); await wait(120);
-await setChk('input[data-k="fijarPrimera"]', false);
+// Desde la v0.0.26, «Primera columna fija» es «Inmovilizar → Columnas fijas» (Ninguna)
+await page.$eval('#cfg-body select[data-frz="c"]', (s) => { s.value = '0'; s.dispatchEvent(new Event('change', { bubbles: true })); }); await wait(150);
 e = await estado();
 check('columnas: Estado oculta e Importe antes que Categoría', e.th.join('|') === 'Producto|Importe|Categoría', e.th.join('|'));
 check('primera columna no fija', (await page.$$('#rep-table .fija')).length === 0);

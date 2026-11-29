@@ -271,12 +271,18 @@ body.resizing.rz-fila, body.resizing.rz-fila * { cursor: row-resize !important; 
 /* Zoom (v0.0.15): − 100 % + a la derecha de las pestañas; en la Ficha no se usa (queda el lugar, sin moverse las pestañas) */
 .zoom { flex: none; display: flex; align-items: center; border: 1px solid rgba(255,255,255,.55); border-radius: 16px; overflow: hidden; }
 .zoom.off { visibility: hidden; }
+/* Candado (v0.0.26): Movilizar / Volver a inmovilizar en esta pantalla; abierto = movilizado (relleno, para que se note) */
+.fzb { flex: none; display: flex; align-items: center; justify-content: center; width: 30px; height: 28px; padding: 0;
+  border: 1px solid rgba(255,255,255,.55); border-radius: 16px; background: transparent; color: #fff; }
+.fzb.off { visibility: hidden; }
+.fzb.libre { background: #fff; color: var(--verde); border-color: #fff; }
+.fzb:active { background: rgba(255,255,255,.3); }
 .zb { border: 0; background: transparent; color: #fff; font-size: 16px; font-weight: 700; line-height: 1; padding: 4px 9px; min-width: 28px; }
 .zb:disabled { opacity: .4; }
 .zb:active { background: rgba(255,255,255,.3); }
 .zb.zp { font-size: 12px; font-weight: 600; min-width: 46px; padding: 6px 2px; border-left: 1px solid rgba(255,255,255,.35); border-right: 1px solid rgba(255,255,255,.35); }
 .zb.zp.cien { opacity: .85; }
-@media (max-width: 380px) { .viewbar { gap: 4px; padding-left: 6px; padding-right: 6px; } .vb { font-size: 13px; } .zb { padding: 4px 7px; min-width: 24px; } .zb.zp { min-width: 42px; } }
+@media (max-width: 380px) { .viewbar { gap: 4px; padding-left: 6px; padding-right: 6px; } .vb { font-size: 13px; } .fzb { width: 26px; } .zb { padding: 4px 7px; min-width: 24px; } .zb.zp { min-width: 42px; } }
 .vb:active { background: rgba(255,255,255,.3); }
 
 /* Vista Reporte: oscura por defecto (.claro = tema claro). Colores fijos por tema (sin color-mix). */
@@ -295,13 +301,16 @@ body.resizing.rz-fila, body.resizing.rz-fila * { cursor: row-resize !important; 
 .rep th, .rep td { padding: .643em .857em; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--r-linea); }
 .rep th > div, .rep td > div { max-width: 17.15em; overflow: hidden; text-overflow: ellipsis; }
 .rep thead th {
-  position: -webkit-sticky; position: sticky; top: 0; z-index: 2;
+  position: -webkit-sticky; position: sticky; top: 0; z-index: 4; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
   background: var(--r-head); color: #fff; font-weight: 700; font-size: .93em; border-bottom-color: var(--r-head);
 }
-.rep thead th.fija { left: 0; z-index: 3; }
+.rep thead th.fija { left: 0; z-index: 5; }
+/* Inmovilizar del Reporte (v0.0.26): sin encabezado fijo, los títulos se van con el resto (las columnas fijas siguen con left) */
+.rep.sin-fz-e thead th { top: auto !important; }
 .rep td { background: var(--r-bg); }
 .rep tbody tr.f td { background: var(--r-franja); }
-.rep td.fija { position: -webkit-sticky; position: sticky; left: 0; z-index: 1; font-weight: 600; box-shadow: 1px 0 0 var(--r-linea); }
+.rep td.fija { position: -webkit-sticky; position: sticky; left: 0; z-index: 1; }
+.rep td.f0 { font-weight: 600; }
 .rep .num { text-align: right; font-variant-numeric: tabular-nums; }
 .rep tbody tr { cursor: pointer; }
 .rep tbody td { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; } /* mantener apretado = editar (1e-1) */

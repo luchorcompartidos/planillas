@@ -1,4 +1,7 @@
-// Planillas — Paso 9, parte 3c-2 (v0.0.25): combinar y separar celdas (sheet.merges: Más… o Ctrl+M; sincronizado, con
+// Planillas — Paso 9, parte 3c-3a (v0.0.26): Inmovilizar del Reporte independiente del de la Grilla (sheet.vista.frz:
+// encabezado fijo, primeras filas y primeras columnas; Configurar vista → Inmovilizar o mantener apretado un título) y
+// candado en la barra de vistas (Grilla y Reporte): Movilizar / Volver a inmovilizar solo en esta pantalla (planillas-inmov).
+// Parte 3c-2 (v0.0.25): combinar y separar celdas (sheet.merges: Más… o Ctrl+M; sincronizado, con
 // Deshacer y con el .xlsx) y ordenar las filas por una columna (A → Z / Z → A, desde el menú de la columna).
 // Parte 3c-1 (v0.0.24): bordes editables (Formato de celda: dónde, línea y color; la línea entre dos
 // celdas se dibuja una sola vez), fuente y tamaño de letra, y tipo de cada columna para la Ficha (sheet.tipos: número,
@@ -82,6 +85,7 @@ const repScroll = $('rep-scroll');
 //   tipos: { "2": { t: 'n' }, "4": { t: 'l', o: ['Alta', 'Baja'] } } tipo elegido de cada columna para la Ficha
 //     (v0.0.24; t = 't' texto, 'n' número, 'd' fecha, 'b' Sí/No, 'l' lista; sin clave = automático; {} = ninguno),
 //   merges: ['A1:C1', 'B3:B5'] celdas combinadas (v0.0.25; se ve la de arriba a la izquierda; [] = ninguna) }
+//   (lo inmovilizado del Reporte va en vista.frz = { e, r, c }, v0.0.26)
 // (detalle del formato en transfer.js)
 let sheet = null;
 let sel = { r: 0, c: 0 };
@@ -99,6 +103,12 @@ const ZOOM_KEY = 'planillas-zoom';
 const ZMIN = 0.5; const ZMAX = 2;
 const ZSTEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 let zg = 1; let zr = 1;
+// Candado de la barra de vistas (v0.0.26): Movilizar / Volver a inmovilizar, de cada dispositivo y por planilla y vista
+// (como el zoom: no se sincroniza ni va al Deshacer; lo configurado no cambia). inm = { g: Grilla, r: Reporte }, cada una
+// { off: true = movilizado en esta pantalla, last: última configuración con algo inmovilizado (para volver a ella si se
+// movilizó desde el menú o desde Configurar vista) }. En localStorage: planillas-inmov = { [id]: inm }.
+const INMOV_KEY = 'planillas-inmov';
+let inm = {};
 
 const getCell = (r, c) => sheet.cells[ref(r, c)] || '';
 function setCell(r, c, v) {
@@ -476,7 +486,7 @@ function render() {
     h += '</tr>';
   }
   grid.innerHTML = h + '</tbody>';
-  applyFreeze();
+  applyFreezeAll();
   paintSelection();
 }
 
@@ -485,11 +495,13 @@ function render() {
 // salen de la grilla ya dibujada (anchos, altos, «Ajustar texto», zoom) y van a una hoja de estilos propia, así no hay
 // que tocar cada celda. Se vuelve a calcular al dibujar, al cambiar un ancho o un alto y con el zoom.
 let fzStyle = null;
-function frzOf() {
+// Lo configurado (sheet.frz) y lo que se ve: el botón del candado (v0.0.26) lo puede apagar solo en esta pantalla
+function frzCfg() {
   const f = sheet && sheet.frz;
   if (!f) return { r: 0, c: 0 };
   return { r: Math.max(0, Math.min(f.r | 0, sheet.rows)), c: Math.max(0, Math.min(f.c | 0, sheet.cols)) };
 }
+const frzOf = () => (inm.g && inm.g.off ? { r: 0, c: 0 } : frzCfg());
 // Alto de las primeras n filas y ancho de las primeras n columnas (en px de pantalla, con el zoom)
 function frozenSize(F = frzOf()) {
   const body = grid.tBodies[0]; const head = grid.tHead && grid.tHead.rows[0];
@@ -525,6 +537,7 @@ function applyFreeze() {
   }
   fzStyle.textContent = css;
 }
+function applyFreezeAll() { applyFreeze(); paintInmov(); }
 // Fija las primeras r filas y c columnas (0 y 0 = «Movilizar»)
 function setFreeze(r, c) {
   commit();
@@ -542,11 +555,18 @@ function setFreeze(r, c) {
   sheet.frz = { r, c };
   save();
   const e = histRecord(r || c ? 'Inmovilizar' : 'Movilizar');
-  applyFreeze();
+  // Elegir desde el menú vuelve a inmovilizar también en esta pantalla; «Movilizar» del menú guarda la última para el candado
+  inmovSet('g', r || c ? { off: false, last: { r, c } } : { off: false });
+  applyFreezeAll();
+  if (editing && !cellEd.hidden) placeEditor();
+  placeFill();
+  undoSnack(r || c ? `Inmovilizado: ${frzText({ r, c })}` : 'Filas y columnas movilizadas', e);
+}
+function frzText({ r, c }) {
   const t = [];
   if (r) t.push(r === 1 ? 'fila 1' : `filas 1 a ${r}`);
   if (c) t.push(c === 1 ? 'columna A' : `columnas A a ${colName(c - 1)}`);
-  undoSnack(t.length ? `Inmovilizado: ${t.join(' y ')}` : 'Filas y columnas movilizadas', e);
+  return t.join(' y ');
 }
 const cellEl = (r, c) => grid.tBodies[0]?.rows[r]?.cells[c + 1] || null;
 
@@ -1946,6 +1966,22 @@ function loadZoom() {
   zg = clampZ(z.g || 1); zr = clampZ(z.r || 1);
   wrap.style.setProperty('--zg', zg);
   reporte.style.setProperty('--zr', zr);
+  loadInmov();
+}
+function inmovAll() { try { return JSON.parse(localStorage.getItem(INMOV_KEY)) || {}; } catch { return {}; } }
+function loadInmov() { inm = (sheet && inmovAll()[sheet.id]) || {}; }
+function inmovSet(k, patch) {
+  if (!sheet) return;
+  const x = { ...(inm[k] || {}), ...patch };
+  if (!x.off) delete x.off;
+  if (!x.last) delete x.last;
+  const next = { ...inm };
+  if (Object.keys(x).length) next[k] = x; else delete next[k];
+  if (JSON.stringify(next) === JSON.stringify(inm)) return;
+  inm = next;
+  const all = inmovAll();
+  if (Object.keys(inm).length) all[sheet.id] = inm; else delete all[sheet.id];
+  try { localStorage.setItem(INMOV_KEY, JSON.stringify(all)); } catch { /* nada */ }
 }
 function saveZoom() {
   if (!sheet) return;
@@ -1982,7 +2018,59 @@ function paintZoom() {
   $('z-pct').classList.toggle('cien', z === 1);
   $('z-out').disabled = !k || z <= ZMIN;
   $('z-in').disabled = !k || z >= ZMAX;
+  paintInmov();
 }
+// ---------- Candado: Movilizar / Volver a inmovilizar (v0.0.26) ----------
+// En la Grilla y en el Reporte, cada una con lo suyo (sheet.frz y sheet.vista.frz). Con algo inmovilizado, el candado
+// cerrado lo moviliza solo en esta pantalla; abierto, vuelve a lo configurado. Si se movilizó desde el menú (o desde
+// Configurar vista), el candado abierto vuelve a la última configuración (eso sí cambia la planilla y se puede deshacer).
+const LOCK = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>';
+const LOCK_OPEN = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.6-1.8"/></svg>';
+const sameFrz = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+function inmovState() {
+  const k = zoomKind();
+  if (!k || !sheet) return null;
+  const C = k === 'g' ? frzCfg() : repFrzCfg();
+  const any = k === 'g' ? !!(C.r || C.c) : repFrzAny(C);
+  const x = inm[k] || {};
+  if (any) {
+    // La última con algo inmovilizado (también la que llegó de otro dispositivo); la del Reporte de siempre no se guarda
+    if (!sameFrz(x.last, C) && !(k === 'r' && sameFrz(C, REP_FRZ_DEF) && !x.last)) inmovSet(k, { last: C });
+    return { k, act: x.off ? 'volver' : 'movilizar' };
+  }
+  const last = x.last || (k === 'r' ? REP_FRZ_DEF : null);
+  return { k, act: last ? 'restaurar' : null, last };
+}
+function paintInmov() {
+  const b = $('btn-inmov');
+  if (!b) return;
+  const s = inmovState();
+  const act = s && s.act;
+  b.classList.toggle('off', !act);
+  b.disabled = !act;
+  b.classList.toggle('libre', !!act && act !== 'movilizar');
+  b.innerHTML = act && act !== 'movilizar' ? LOCK_OPEN : LOCK;
+  const lbl = !act ? 'Inmovilizar' : act === 'movilizar' ? `Movilizar ${s.k === 'g' ? 'filas y columnas' : 'el Reporte'} (solo en esta pantalla)` : 'Volver a inmovilizar';
+  b.setAttribute('aria-label', lbl); b.title = lbl;
+}
+function refreezeView(k) {
+  if (k === 'g') { applyFreeze(); if (editing && !cellEd.hidden) placeEditor(); placeFill(); } else repRedraw();
+  paintInmov();
+}
+tool('btn-inmov', () => {
+  const s = inmovState();
+  if (!s || !s.act) return;
+  if (view === 'tabla') commit();
+  const donde = s.k === 'g' ? 'la Grilla' : 'el Reporte';
+  if (s.act === 'movilizar') {
+    inmovSet(s.k, { off: true }); refreezeView(s.k);
+    snack(`Movilizado ${donde} en esta pantalla (sigue configurado): tocá el candado para volver a inmovilizar`);
+  } else if (s.act === 'volver') {
+    inmovSet(s.k, { off: false }); refreezeView(s.k);
+    snack(`Inmovilizado de nuevo: ${s.k === 'g' ? frzText(frzCfg()) : repFrzText(repFrzCfg())}`);
+  } else if (s.k === 'g') setFreeze(s.last.r, s.last.c);
+  else setRepFrz(s.last);
+});
 const zoomStep = (dir) => {
   const z = zoomNow();
   const next = dir > 0 ? ZSTEPS.find((x) => x > z + 0.001) : [...ZSTEPS].reverse().find((x) => x < z - 0.001);
@@ -2476,6 +2564,52 @@ function setVista(k, v) {
   if (!Object.keys(sheet.vista).length) delete sheet.vista;
   saveQuiet();
 }
+// ---------- Inmovilizar en el Reporte (v0.0.26), independiente de la Grilla ----------
+// vista.frz = { e, r, c }: encabezado fijo (e; sin la clave = sí), las primeras r filas de la tabla (debajo del
+// encabezado) y las primeras c columnas que se ven, fijas al desplazar. Sin vista.frz = lo de antes de la v0.0.26:
+// encabezado fijo y la primera columna según «Primera columna fija» (fijarPrimera, que se sigue escribiendo para las
+// versiones anteriores). No va al .xlsx (es de la app, como el resto de la vista). Lo dibuja applyRepFreeze().
+const REP_FRZ_MAX = 5;
+const REP_FRZ_DEF = { e: true, r: 0, c: 1 };
+const frzN = (n) => Math.max(0, Math.min(REP_FRZ_MAX, n | 0));
+function repFrzCfg() {
+  const f = sheet && sheet.vista && sheet.vista.frz;
+  if (!f || typeof f !== 'object') return { e: true, r: 0, c: vopt('fijarPrimera') ? 1 : 0 };
+  return { e: f.e !== false, r: frzN(f.r), c: frzN(f.c) };
+}
+const repFrzAny = (F) => !!(F.e || F.r || F.c);
+const repFrzOf = () => (inm.r && inm.r.off ? { e: false, r: 0, c: 0 } : repFrzCfg());
+function repFrzText(F) {
+  const t = [];
+  if (F.e) t.push('encabezado');
+  if (F.r) t.push(F.r === 1 ? 'la primera fila' : `las primeras ${F.r} filas`);
+  if (F.c) t.push(F.c === 1 ? 'la primera columna' : `las primeras ${F.c} columnas`);
+  return t.length ? t.join(', ').replace(/, ([^,]*)$/, ' y $1') : 'nada';
+}
+// Cambia lo inmovilizado del Reporte (con Deshacer). Devuelve false si no entra en la pantalla.
+function setRepFrz(F) {
+  F = { e: F.e !== false, r: frzN(F.r), c: frzN(F.c) };
+  if (view === 'reporte' && (F.r || F.c)) {
+    const t = $('rep-table'); const cols = renderReport.cols || [];
+    let w = 0; let h = F.e && t.tHead ? t.tHead.offsetHeight : 0;
+    for (let i = 0; i < F.c && i < cols.length; i++) { const th = t.querySelector(`thead th[data-c="${cols[i]}"]`); if (th) w += th.offsetWidth; }
+    const body = t.tBodies[0];
+    for (let i = 0; i < F.r && body && i < body.rows.length; i++) h += body.rows[i].offsetHeight;
+    if (w > repScroll.clientWidth * 0.75 || h > repScroll.clientHeight * 0.75) {
+      snack('No entra en la pantalla: elegí menos filas o columnas (o achicá el zoom)');
+      return false;
+    }
+  }
+  histRecord();
+  setVista('frz', sameFrz(F, REP_FRZ_DEF) ? undefined : { ...(F.e ? {} : { e: false }), ...(F.r ? { r: F.r } : {}), ...(F.c ? { c: F.c } : {}) });
+  setVista('fijarPrimera', F.c > 0);
+  const e = histRecord(repFrzAny(F) ? 'Inmovilizar (Reporte)' : 'Movilizar (Reporte)', { vista: true });
+  inmovSet('r', repFrzAny(F) ? { off: false, last: F } : { off: false });
+  repRedraw();
+  paintInmov();
+  undoSnack(repFrzAny(F) ? `Reporte: inmovilizado ${repFrzText(F)}` : 'Reporte: todo movilizado', e);
+  return true;
+}
 // Insertar/borrar columnas: los índices de la vista se mueven igual que las celdas (borrada = vuelve a automático)
 function shiftVista(move) {
   const v = sheet.vista;
@@ -2617,7 +2751,7 @@ function applyVistaClasses() {
 // Cada columna se parte en tramos: un valor del encabezado baja hasta el próximo nivel con valor (rowspan);
 // los vacíos de arriba de todo se suman al primer tramo. El último tramo de cada columna es su título (orden,
 // ancho); los de arriba se unen con los vecinos iguales (colspan) si los niveles de más arriba coinciden.
-function headHtml(cols, used, nums, orden, fija) {
+function headHtml(cols, used, nums, orden, nf) {
   const N = nivelesOf();
   const E = headMatrix(Math.max(...used), N);
   const segs = cols.map((c) => {
@@ -2639,16 +2773,16 @@ function headHtml(cols, used, nums, orden, fija) {
       const rs = s.span > 1 ? ` rowspan="${s.span}"` : '';
       if (s.leaf) {
         const o = orden && orden.c === c ? orden.dir : 0;
-        const cls = `${i === 0 && fija ? 'fija' : ''}${nums.has(c) ? ' num' : ''}${o ? ' ord' : ''}`.trim();
+        const cls = `${i < nf ? 'fija' : ''}${nums.has(c) ? ' num' : ''}${o ? ' ord' : ''}`.trim();
         const ha = sheet.styles[ref(l, c)] && H_ALIGN[sheet.styles[ref(l, c)].ha];
-        h += `<th data-c="${c}" data-l="${l}"${rs}${cls ? ` class="${cls}"` : ''}${ha ? ` style="text-align:${ha}"` : ''} aria-sort="${o > 0 ? 'ascending' : o < 0 ? 'descending' : 'none'}">`
+        h += `<th data-c="${c}" data-l="${l}"${i < nf ? ` data-fi="${i}"` : ''}${rs}${cls ? ` class="${cls}"` : ''}${ha ? ` style="text-align:${ha}"` : ''} aria-sort="${o > 0 ? 'ascending' : o < 0 ? 'descending' : 'none'}">`
           + `<div>${esc(s.v || `Columna ${colName(c)}`)}<i aria-hidden="true">${o > 0 ? '▲' : o < 0 ? '▼' : ''}</i></div>`
           + '<span class="rr" aria-hidden="true"></span></th>';
         continue;
       }
-      // Unir con los vecinos iguales (no la primera columna si está fija)
+      // Unir con los vecinos iguales (no las columnas inmovilizadas)
       let j = i;
-      if (!(i === 0 && fija)) {
+      if (i >= nf) {
         while (j + 1 < cols.length) {
           const t = segs[j + 1].find((x) => x.l === l);
           if (!t || t.leaf || t.v !== s.v || t.span !== s.span) break;
@@ -2659,7 +2793,7 @@ function headHtml(cols, used, nums, orden, fija) {
         }
       }
       const span = j - i + 1;
-      h += `<th class="nv${i === 0 && fija ? ' fija' : ''}" data-l="${l}"${rs}${span > 1 ? ` colspan="${span}"` : ''}><div>${esc(s.v)}</div></th>`;
+      h += `<th class="nv${i < nf ? ' fija' : ''}" data-l="${l}"${i < nf ? ` data-fi="${i}"` : ''}${rs}${span > 1 ? ` colspan="${span}"` : ''}><div>${esc(s.v)}</div></th>`;
       i = j;
     }
     h += '</tr>';
@@ -2670,9 +2804,42 @@ function headHtml(cols, used, nums, orden, fija) {
 // Se vuelve a medir al cambiar el zoom o un ancho.
 function fixHeadTops() {
   const th = $('rep-table').tHead;
-  if (!th || th.rows.length < 2) return;
-  const tops = [...th.rows].map((tr) => tr.offsetTop);
-  for (const x of th.querySelectorAll('th')) x.style.top = `${tops[+x.dataset.l] - tops[0]}px`;
+  if (th && th.rows.length > 1) {
+    const tops = [...th.rows].map((tr) => tr.offsetTop);
+    for (const x of th.querySelectorAll('th')) x.style.top = `${tops[+x.dataset.l] - tops[0]}px`;
+  }
+  applyRepFreeze();
+}
+// Lo inmovilizado del Reporte (v0.0.26), con las medidas de la tabla ya dibujada (anchos, zoom), en una hoja de
+// estilos propia (como la Grilla): columnas con left (data-fi = su lugar entre las fijas) y filas con top.
+// Capas: celdas 0, columnas fijas 1, filas fijas 2 (3 donde se cruzan), encabezado 4 (5 en las columnas fijas).
+let rfStyle = null;
+function applyRepFreeze() {
+  if (!rfStyle) { rfStyle = document.createElement('style'); rfStyle.id = 'rf-css'; document.head.appendChild(rfStyle); }
+  const t = $('rep-table');
+  const F = sheet ? repFrzOf() : { e: false, r: 0, c: 0 };
+  t.classList.toggle('sin-fz-e', !F.e);
+  const cols = renderReport.cols || [];
+  const nf = t.dataset.nf | 0; // columnas con data-fi en el dibujo actual
+  let css = '';
+  let left = 0;
+  for (let i = 0; i < nf && i < cols.length; i++) {
+    const th = t.querySelector(`thead th[data-c="${cols[i]}"]`);
+    css += `#rep-table [data-fi="${i}"]{left:${left}px}`;
+    left += th ? th.offsetWidth : 0;
+  }
+  if (nf) css += `#rep-table td[data-fi="${nf - 1}"]{box-shadow:1px 0 0 var(--r-linea)}`;
+  const body = t.tBodies[0];
+  if (F.r && body) {
+    let top = F.e && t.tHead ? t.tHead.offsetHeight : 0;
+    const n = Math.min(F.r, body.rows.length);
+    for (let r = 0; r < n; r++) {
+      css += `#rep-table tbody tr:nth-child(${r + 1})>td{position:-webkit-sticky;position:sticky;top:${top}px;z-index:2}`;
+      top += body.rows[r].offsetHeight;
+    }
+    if (n) css += `#rep-table tbody tr:nth-child(-n+${n})>td.fija{z-index:3}#rep-table tbody tr:nth-child(${n})>td{border-bottom:2px solid var(--r-fg2)}`;
+  }
+  rfStyle.textContent = css;
 }
 // Anchos (vista.anchos = { c: px sin el zoom }) y «Ajustar texto» (vista.ajustar = [c]) de las columnas del Reporte,
 // en una hoja de estilos propia (como lo inmovilizado de la Grilla): el zoom los acompaña con --zr.
@@ -2861,7 +3028,7 @@ function renderReport() {
   if (orden) rows = sortRows(rows, orden, nums);
   const tc = totalColOf(used, nums);
   const calc = vopt('calculo');
-  const fija = vopt('fijarPrimera');
+  const nf = Math.min(repFrzOf().c, cols.length);
   const franjas = vopt('franjas');
   const cellHtml = (r, c) => {
     const v = val(r, c); const w = shown(r, c);
@@ -2875,14 +3042,14 @@ function renderReport() {
     cols.forEach((c, i) => {
       const k2 = ref(r, c); const sty = sheet.styles[k2];
       const err = isFormula(sheet.cells[k2]) && resultAt(r, c) instanceof FErr;
-      const cls = `${i === 0 && fija ? 'fija' : ''}${nums.has(c) ? ' num' : ''}${err ? ' err' : ''}`.trim();
+      const cls = `${i < nf ? `fija${i === 0 ? ' f0' : ''}` : ''}${nums.has(c) ? ' num' : ''}${err ? ' err' : ''}`.trim();
       const css = repCss(sty, claro);
-      h += `<td data-c="${c}"${cls ? ` class="${cls}"` : ''}${css ? ` style="${css}"` : ''}><div${sty && sty.wr ? ' class="wr"' : ''}>${cellHtml(r, c)}</div></td>`;
+      h += `<td data-c="${c}"${i < nf ? ` data-fi="${i}"` : ''}${cls ? ` class="${cls}"` : ''}${css ? ` style="${css}"` : ''}><div${sty && sty.wr ? ' class="wr"' : ''}>${cellHtml(r, c)}</div></td>`;
     });
     return `${h}</tr>`;
   };
   table.classList.toggle('niveles', nivelesOf() > 1);
-  let h = headHtml(cols, used, nums, orden, fija);
+  let h = headHtml(cols, used, nums, orden, nf);
   h += '<tbody>';
   let groups = null;
   if (g != null && rows.length) {
@@ -2900,6 +3067,8 @@ function renderReport() {
     });
   } else rows.forEach((r, k) => { h += rowHtml(r, k); });
   table.innerHTML = `${h}</tbody>`;
+  table.dataset.nf = nf;
+  renderReport.cols = cols;
   applyRepWidths();
   fixHeadTops();
   renderReport.groups = groups;
@@ -2982,11 +3151,31 @@ $('rep-table').addEventListener('click', (e) => {
 // En las columnas con pocos valores distintos (etiquetas, categorías) el campo sugiere los que ya hay.
 const IR_FICHA = { ficha: true };
 $('rep-table').addEventListener('contextmenu', (e) => {
+  const th = e.target.closest('thead th');
+  if (th) { e.preventDefault(); repHeadMenu(th); return; }
   const td = e.target.closest('tbody tr:not(.grupo) td[data-c]');
   if (!td) return;
   e.preventDefault();
   editFromReport(+td.parentElement.dataset.r, +td.dataset.c);
 });
+// Mantener apretado un título (o clic derecho): inmovilizar el Reporte hasta esa columna, el encabezado, movilizar (v0.0.26)
+function repHeadMenu(th) {
+  const cols = renderReport.cols || [];
+  const i = th.dataset.c != null ? cols.indexOf(+th.dataset.c) : th.dataset.fi != null ? +th.dataset.fi : -1;
+  const F = repFrzCfg();
+  const off = !!(inm.r && inm.r.off);
+  const same = (G) => !off && sameFrz({ e: F.e, r: F.r, c: F.c }, G);
+  const items = [];
+  if (i >= 0 && i < REP_FRZ_MAX) {
+    const G = { e: true, r: F.r, c: i + 1 };
+    items.push({ label: `Inmovilizar hasta ${th.dataset.c != null ? colTitle(+th.dataset.c) : 'esta columna'} (${i === 0 ? 'la primera columna' : `${i + 1} columnas`})`, fn: () => setRepFrz(G), disabled: same(G) });
+  }
+  items.push({ label: 'Inmovilizar solo el encabezado', fn: () => setRepFrz({ e: true, r: 0, c: 0 }), disabled: same({ e: true, r: 0, c: 0 }) });
+  items.push({ label: 'Encabezado y primera columna (como al principio)', fn: () => setRepFrz(REP_FRZ_DEF), disabled: same(REP_FRZ_DEF) });
+  if (repFrzAny(F)) items.push({ label: 'Movilizar todo el Reporte', fn: () => setRepFrz({ e: false, r: 0, c: 0 }) });
+  items.push({ label: 'Más opciones (filas fijas)…', fn: () => { openConfig(); const h3 = [...cfgBody.querySelectorAll('h3')].find((x) => x.textContent === 'Inmovilizar'); if (h3) cfgBody.scrollTop += h3.getBoundingClientRect().top - cfgBody.getBoundingClientRect().top - 8; } });
+  showMenu(`Inmovilizar en el Reporte (ahora: ${off ? 'movilizado en esta pantalla' : repFrzText(F)})`, items);
+}
 async function editFromReport(r, c) {
   if (isRO()) { roNotice(); return; }
   const { cols, rows } = reportData();
@@ -3063,7 +3252,14 @@ function renderConfig() {
   h += chk('franjas', 'Franjas (filas alternadas)', vopt('franjas'));
   h += chk('encabezado', 'Encabezado destacado', vopt('encabezado'));
   h += `<div class="cfg-row"><span>Acento</span><span class="cfg-acentos">${Object.entries(ACENTOS).map(([k, l]) => `<button type="button" class="ac sw-${k}${vopt('acento') === k ? ' on' : ''}" data-acento="${k}" aria-label="${l}" aria-pressed="${vopt('acento') === k}"></button>`).join('')}</span></div>`;
-  h += chk('fijarPrimera', 'Primera columna fija', vopt('fijarPrimera'));
+  // Inmovilizar (v0.0.26): propio del Reporte, aparte de la Grilla (reemplaza «Primera columna fija»)
+  const RF = repFrzCfg();
+  const nvis = Math.max(1, Math.min(REP_FRZ_MAX, shown.length));
+  h += '<h3>Inmovilizar</h3>';
+  h += `<label class="cfg-row cfg-chk"><span>Encabezado fijo</span><input type="checkbox" data-frz="e"${RF.e ? ' checked' : ''}></label>`;
+  h += `<label class="cfg-row"><span>Columnas fijas</span><select data-frz="c">${Array.from({ length: nvis + 1 }, (_, n) => opt(n, n === 0 ? 'Ninguna' : n === 1 ? 'La primera' : `Las primeras ${n}`, Math.min(RF.c, nvis))).join('')}</select></label>`;
+  h += `<label class="cfg-row"><span>Filas fijas <small>(debajo del encabezado)</small></span><select data-frz="r">${Array.from({ length: REP_FRZ_MAX + 1 }, (_, n) => opt(n, n === 0 ? 'Ninguna' : n === 1 ? 'La primera' : `Las primeras ${n}`, RF.r)).join('')}</select></label>`;
+  h += `<p class="cfg-nota">Aparte de lo inmovilizado en la Grilla. También se elige manteniendo apretado un título. ${inm.r && inm.r.off ? '<b>Ahora está movilizado en esta pantalla</b> (candado abierto, arriba): tocalo para volver a inmovilizar.' : 'El candado de arriba lo moviliza solo en esta pantalla, sin cambiar esto.'}</p>`;
   h += '<h3>Encabezado</h3>';
   const N = nivelesOf();
   h += selRow('niveles', 'Filas del encabezado', [1, 2, 3, 4, 5].map((n) => opt(n, n === 1 ? '1 (la fila 1)' : `${n} (filas 1 a ${n})`, N)).join(''));
@@ -3139,6 +3335,12 @@ cfgBody.addEventListener('change', (e) => {
   const el = e.target;
   const k = el.dataset.k;
   const val = el.value;
+  if (el.dataset.frz) {
+    const F = repFrzCfg();
+    F[el.dataset.frz] = el.type === 'checkbox' ? el.checked : +val;
+    if (!setRepFrz(F)) renderConfig();
+    return;
+  }
   if (el.dataset.ancho != null) {
     const c = +el.dataset.ancho;
     if (val === 'fit') { const back = fitRepCols([c]); snack(`${colTitle(c)}: ancho ajustado al contenido`, 'Deshacer', back); return; }
