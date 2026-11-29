@@ -42,6 +42,11 @@ button { font: inherit; cursor: pointer; }
 .icon-btn { border: 0; background: transparent; color: inherit; padding: 4px; border-radius: 8px; line-height: 0; flex: none; }
 .icon-btn:active { background: rgba(255,255,255,.18); }
 .icon-btn.back { font-size: 22px; line-height: 1; padding: 4px 8px; }
+/* Deshacer / Rehacer (v0.0.19): en todas las vistas; ocultos en «Solo puede ver» */
+.icon-btn.hb { font-size: 22px; line-height: 1; padding: 4px 5px; min-width: 32px; font-weight: 700; }
+.icon-btn.hb:disabled { opacity: .35; }
+body.ro .icon-btn.hb { display: none; }
+@media (max-width: 400px) { .appbar { gap: 4px; padding-left: 8px; padding-right: 8px; } .icon-btn.hb { min-width: 28px; padding: 4px 3px; } }
 .icon-btn.more { font-size: 22px; line-height: 1; padding: 4px 6px; margin-right: -4px; font-weight: 700; }
 .file-title {
   border: 0; background: transparent; color: #fff; font-size: 17px; font-weight: 600; padding: 4px 6px; border-radius: 6px;

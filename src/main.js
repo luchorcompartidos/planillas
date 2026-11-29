@@ -1,4 +1,7 @@
-// Planillas — Etapa 4a (v0.0.18): fórmulas (motor propio en formulas.js: texto que empieza con «=», nombres en castellano
+// Planillas — Etapa 2c-2 (v0.0.19): Deshacer / Rehacer general (historial.js): cada edición propia (celdas, formato,
+// anchos, altos, inmovilizar, insertar/borrar, pegar, Ficha, Reporte) con ↶ ↷ en la barra verde y Ctrl+Z / Ctrl+Y;
+// lo que llega de otro dispositivo o persona no se deshace (y si cambió después lo mismo, se saltea con aviso).
+// Etapa 4a (v0.0.18): fórmulas (motor propio en formulas.js: texto que empieza con «=», nombres en castellano
 // y «;», referencias y rangos, recálculo, errores; funciones de texto, numéricas y lógicas; botón «fx» con la lista),
 // formatos de número/fecha/moneda (nf, formato.js) a la vista, panel «Formato de celda» (negrita, cursiva, subrayado,
 // tachado, colores de texto y de relleno, formato de número; Ctrl+B/I/U) y el Reporte respeta la alineación horizontal,
@@ -39,6 +42,7 @@ import {
 import { colName, parseRef, ref, isNum } from './refs.js';
 import { makeCalc, isFormula, displayValue, valueText, shiftRefs, offsetRefs, FUNCS, FErr } from './formulas.js';
 import { formatRaw, formatNumber } from './formato.js';
+import { takeBase, diff as histDiff, advance as histAdvance, apply as histApply, autoLabel, makeHistory } from './historial.js';
 import { initCuenta, cuentaUser, nubeInfo, nubeAdopt, nubeIsAccount, nubeMod, openAccount } from './cuenta-ui.js';
 import { importAny, ImportError, toXlsx, toCsv, safeName, toNumber, toDate } from './transfer.js';
 import {
@@ -138,6 +142,7 @@ function save() {
   calcGen++; // las fórmulas se vuelven a calcular
   if (isRO()) { roNotice(); setTimeout(reloadOpen, 0); return; } // por las dudas: lo cambiado en memoria se descarta
   sheet.updated = Date.now();
+  histSchedule();
   saveQuiet();
 }
 // Compartida conmigo con «Solo puede ver» (v0.0.11): no se edita (la vista del Reporte sí, solo en este dispositivo)
@@ -173,30 +178,116 @@ function onLeave() {
 window.addEventListener('pagehide', onLeave);
 document.addEventListener('visibilitychange', () => { if (document.hidden) onLeave(); });
 
-// Deshacer la última operación grande (insertar/borrar filas o columnas, borrar registro)
-let undoSnap = null;
-function snapshot() {
-  return JSON.stringify({ rows: sheet.rows, cols: sheet.cols, cells: sheet.cells, styles: sheet.styles, colW: sheet.colW, rowH: sheet.rowH, vista: sheet.vista, frz: sheet.frz || { r: 0, c: 0 } });
+// ---------- Deshacer / Rehacer general (Etapa 2c-2, v0.0.19) ----------
+// Cada guardado (save) registra qué claves cambiaron desde el anterior (historial.js): celdas, formato, anchos, altos,
+// tamaño e inmovilizado; los ajustes del Reporte solo dentro de una operación grande (insertar/borrar columnas).
+// Lo de un mismo gesto queda junto: las operaciones con nombre (pegar, insertar una fila…) se registran con
+// histRecord(texto); lo demás (escribir en una celda o en la Ficha), medio segundo después del último cambio o antes
+// de la próxima operación, de deshacer, de cambiar de planilla o de tomar lo que llegó de la nube. Así escribir de a
+// una letra en la Ficha no compara la planilla entera en cada letra (en una de 60.000 celdas, ~11 ms en una PC). Lo que llega de la nube no se registra (la base se pone al día al
+// recargar): Deshacer solo deshace lo propio y saltea lo que otra persona u otro dispositivo cambió después.
+// En memoria, por planilla: al cerrar la app se pierde (como en Excel).
+const hist = makeHistory();
+let hBase = null; let hId = null; let hQueued = false; let hTimer = 0;
+let snackUndoN = null; // entrada que deshace el botón del aviso que está a la vista (-1 = Rehacer)
+function histReset() { hBase = sheet ? takeBase(sheet) : null; hId = sheet ? sheet.id : null; paintUndo(); }
+function histSchedule() {
+  const was = hQueued;
+  hQueued = true;
+  clearTimeout(hTimer);
+  hTimer = setTimeout(() => { if (hQueued) histRecord(); }, 500);
+  if (!was) paintUndo();
 }
+// Registra lo cambiado desde la última vez (label: nombre de la operación; vista: incluir los ajustes del Reporte)
+function histRecord(label, opts = {}) {
+  hQueued = false; clearTimeout(hTimer);
+  if (!sheet) { hBase = null; hId = null; return null; }
+  if (!hBase || hId !== sheet.id || isRO()) { histReset(); return null; }
+  const ch = histDiff(hBase, sheet, opts);
+  // La grilla que solo creció (ir a un registro nuevo, elegir una celda más allá del borde) no es un paso propio:
+  // va junto con el próximo cambio (deshacer lo escrito ahí también la vuelve a achicar)
+  if (!label && ch.length && ch.every((x) => x[0] === 'm' && (x[1] === 'rows' || x[1] === 'cols') && x[3] > x[2])) { paintUndo(); return null; }
+  histAdvance(hBase, ch, sheet);
+  const e = ch.length ? hist.push(sheet.id, ch, label) : null;
+  if (e && snackUndoN != null && snackUndoN !== e.n) { hideSnack(); snackUndoN = null; }
+  paintUndo();
+  return e;
+}
+// Operación con nombre y Deshacer en el aviso (insertar/borrar filas o columnas, pegar, borrar un rango, formato…)
 function withUndo(text, fn) {
   commit();
   if (isRO()) { roNotice(); return; }
-  const snap = snapshot();
-  const id = sheet.id;
+  histRecord();
   fn();
   save();
+  const e = histRecord(text, { vista: true });
   refresh();
-  undoSnap = { id, snap };
-  snack(text, 'Deshacer', () => {
-    if (!undoSnap || undoSnap.id !== sheet.id) return;
-    delete sheet.vista;
-    const keep = { sel, far };
-    Object.assign(sheet, JSON.parse(undoSnap.snap));
-    undoSnap = null;
-    sel = keep.sel; far = keep.far;
-    save(); refresh(); paintSelection();
-  });
+  undoSnack(text, e);
 }
+function undoSnack(text, e) {
+  snack(text, 'Deshacer', () => stepHist(true));
+  snackUndoN = e ? e.n : null;
+}
+const undo = () => stepHist(true);
+const redo = () => stepHist(false);
+function stepHist(back) {
+  if (!sheet) return;
+  if (isRO()) { roNotice(); return; }
+  // Escribiendo en una celda: Deshacer primero descarta lo escrito (como Excel)
+  if (editing) { const typed = formula.value !== original; cancel(); if (typed && back) return; }
+  histRecord();
+  const h = hist.of(sheet.id);
+  const from = back ? h.undo : h.redo;
+  const e = from.pop();
+  if (!e) { snack(back ? 'No hay nada para deshacer' : 'No hay nada para rehacer'); paintUndo(); return; }
+  const what = e.label || autoLabel(e.ch);
+  const { done, skipped } = histApply(sheet, e.ch, back);
+  hBase = takeBase(sheet); hId = sheet.id;
+  if (!done) {
+    paintUndo();
+    snack(skipped ? `No se pudo ${back ? 'deshacer' : 'rehacer'} «${what}»: ${skipped === 1 ? 'eso cambió' : 'todo eso cambió'} después en otro dispositivo o por otra persona` : `Ya estaba así: «${what}»`);
+    return;
+  }
+  (back ? h.redo : h.undo).push(e);
+  save(); hQueued = false; clearTimeout(hTimer); // lo deshecho no es un cambio nuevo para el historial
+  refresh();
+  // En la Grilla, la celda activa va a lo deshecho (la primera celda tocada)
+  if (view === 'tabla') {
+    let best = null;
+    for (const [kind, k] of e.ch) {
+      if (kind !== 'c' && kind !== 's') continue;
+      const p = parseRef(k);
+      if (p && p.r < sheet.rows && p.c < sheet.cols && (!best || p.r < best.r || (p.r === best.r && p.c < best.c))) best = p;
+    }
+    if (best) select(best.r, best.c);
+  }
+  let msg = `${back ? 'Deshecho' : 'Rehecho'}: ${what}`;
+  if (skipped) msg += ` (${skipped === 1 ? '1 cambio quedó' : `${skipped} cambios quedaron`} como está${skipped === 1 ? '' : 'n'}: ${skipped === 1 ? 'cambió' : 'cambiaron'} después en otro lado)`;
+  snack(msg, back ? 'Rehacer' : 'Deshacer', () => stepHist(!back));
+  snackUndoN = -1;
+  paintUndo();
+}
+function paintUndo() {
+  const u = $('btn-undo'); const r = $('btn-redo');
+  if (!u || !r) return;
+  const h = sheet ? hist.of(sheet.id) : { undo: [], redo: [] };
+  const lu = h.undo[h.undo.length - 1]; const lr = h.redo[h.redo.length - 1];
+  u.disabled = !lu && !hQueued; r.disabled = !lr;
+  u.title = lu ? `Deshacer: ${lu.label || autoLabel(lu.ch)} (Ctrl+Z)` : 'Deshacer (Ctrl+Z)';
+  r.title = lr ? `Rehacer: ${lr.label || autoLabel(lr.ch)} (Ctrl+Y)` : 'Rehacer (Ctrl+Y)';
+}
+// Ctrl+Z / Ctrl+Y (y Ctrl+Mayús+Z). Escribiendo en un campo, lo maneja el campo (deshace las letras).
+document.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+  const k = e.key.toLowerCase();
+  const isUndo = k === 'z' && !e.shiftKey; const isRedo = k === 'y' || (k === 'z' && e.shiftKey);
+  if (!isUndo && !isRedo) return;
+  if (!$('dialog').hidden || !$('files').hidden || !sheet) return;
+  const a = document.activeElement;
+  if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable)) return;
+  e.preventDefault();
+  stepHist(isUndo);
+});
 
 // ---------- Filas y columnas en el medio ----------
 // Inserta (delta +1) o borra (delta -1) en la posición "at" del eje 'r' (filas) o 'c' (columnas).
@@ -367,18 +458,15 @@ function setFreeze(r, c) {
       return;
     }
   }
-  const before = frzOf();
+  histRecord();
   sheet.frz = { r, c };
   save();
+  const e = histRecord(r || c ? 'Inmovilizar' : 'Movilizar');
   applyFreeze();
   const t = [];
   if (r) t.push(r === 1 ? 'fila 1' : `filas 1 a ${r}`);
   if (c) t.push(c === 1 ? 'columna A' : `columnas A a ${colName(c - 1)}`);
-  const id = sheet.id;
-  snack(t.length ? `Inmovilizado: ${t.join(' y ')}` : 'Filas y columnas movilizadas', 'Deshacer', () => {
-    if (!sheet || sheet.id !== id) return;
-    sheet.frz = before; save(); applyFreeze();
-  });
+  undoSnack(t.length ? `Inmovilizado: ${t.join(' y ')}` : 'Filas y columnas movilizadas', e);
 }
 const cellEl = (r, c) => grid.tBodies[0]?.rows[r]?.cells[c + 1] || null;
 
@@ -524,7 +612,7 @@ function commit() {
   hideEditor();
   // Sin cambios no se guarda (no cambia la fecha ni cuenta como cambio para la nube, v0.0.10)
   const changed = formula.value !== original || formula.value !== getCell(sel.r, sel.c);
-  if (changed) setCell(sel.r, sel.c, formula.value);
+  if (changed) { histRecord(); setCell(sel.r, sel.c, formula.value); histRecord(); } // cada celda, un paso
   paintCell(sel.r, sel.c);
   if (changed) repaintFormulas();
   paintSelection();
@@ -655,7 +743,9 @@ function clearCell() {
   if (editing) cancel();
   if (isRO()) { roNotice(); return; }
   if (!isRange()) {
+    histRecord();
     setCell(sel.r, sel.c, '');
+    histRecord(`Borrado ${ref(sel.r, sel.c)}`);
     paintCell(sel.r, sel.c);
     paintSelection();
     return;
@@ -674,13 +764,15 @@ function tool(id, fn) {
   b.addEventListener('pointerdown', (e) => e.preventDefault());
   b.addEventListener('click', fn);
 }
-const addRowEnd = () => { commit(); sheet.rows++; save(); render(); select(sheet.rows - 1, sel.c); };
-const addColEnd = () => { commit(); sheet.cols++; save(); render(); select(sel.r, sheet.cols - 1); };
+const addRowEnd = () => { commit(); histRecord(); sheet.rows++; save(); histRecord('Fila agregada al final'); render(); select(sheet.rows - 1, sel.c); };
+const addColEnd = () => { commit(); histRecord(); sheet.cols++; save(); histRecord('Columna agregada al final'); render(); select(sel.r, sheet.cols - 1); };
 tool('btn-copy', () => copySel(false));
 tool('btn-cut', () => copySel(true));
 tool('btn-paste', () => pasteSel());
 tool('btn-clear', clearCell);
 tool('btn-more', () => openCellMenu('celda'));
+tool('btn-undo', undo);
+tool('btn-redo', redo);
 
 function openCellMenu(focus) {
   commit();
@@ -766,12 +858,11 @@ function applyRowPx(r, px) {
 }
 // Cambios de tamaño con Deshacer en el aviso (como insertar/borrar)
 function sizeChange(text, fn) {
-  const snap = JSON.stringify({ colW: sheet.colW, rowH: sheet.rowH }); const id = sheet.id;
-  fn(); save(); render();
-  snack(text, 'Deshacer', () => {
-    if (sheet.id !== id) return;
-    Object.assign(sheet, JSON.parse(snap)); save(); if (view === 'tabla') render();
-  });
+  histRecord();
+  fn(); save();
+  const e = histRecord(text);
+  render();
+  undoSnack(text, e);
 }
 function setSizes(axis, a, b, px) {
   for (let i = a; i <= b; i++) {
@@ -2190,8 +2281,9 @@ async function editFromReport(r, c) {
     setCell(r, c, x);
     if (view === 'reporte') { const top = repScroll.scrollTop; const left = repScroll.scrollLeft; renderReport(); repScroll.scrollTop = top; repScroll.scrollLeft = left; }
   };
+  histRecord();
   put(v);
-  snack(`${colTitle(c)}: guardado`, 'Deshacer', () => put(old));
+  undoSnack(`${colTitle(c)}: guardado`, histRecord(`${colTitle(c)} (fila ${r + 1})`));
 }
 // Consejos que se muestran una sola vez (por equipo)
 function tipOnce(key, text) {
@@ -2458,9 +2550,11 @@ async function addFile(f) {
 }
 async function openFile(f) {
   commit();
+  histRecord();
   if (sheet && f.id !== sheet.id) await flushNow();
   sheet = normalize(f);
-  sel = { r: 0, c: 0 }; far = { r: 0, c: 0 }; rec = 1; undoSnap = null; repPos = null;
+  histReset();
+  sel = { r: 0, c: 0 }; far = { r: 0, c: 0 }; rec = 1; repPos = null;
   closeConfig();
   if (view === 'tabla') commit();
   if (document.activeElement && focusedField() != null) document.activeElement.blur();
@@ -2800,6 +2894,7 @@ function ask({ title, text = '', input, ok = 'Aceptar', danger = false, cancel =
 scrim.addEventListener('click', () => { closeMenu(); closeDialog(); });
 
 function snack(text, actionLabel, onAction) {
+  snackUndoN = null;
   const s = $('snackbar');
   const btn = $('snack-btn');
   $('snack-text').textContent = text;
@@ -2823,7 +2918,7 @@ function showVersion() {
   const r = release;
   const dev = deviceInfo();
   openDialog(`Planillas v${APP_VERSION}`, `
-    <p>${isNative ? 'App Android' : 'Versión web'} · prueba de concepto (Etapa 3b)</p>
+    <p>${isNative ? 'App Android' : 'Versión web'} · prueba de concepto (Etapa 2c-2)</p>
     <p>Fecha de la versión: ${r && r.tag === `v${APP_VERSION}` ? esc(formatDate(r.fileDate)) : 'sin datos'}</p>
     ${r && isNewer(r.tag) ? `<p><b>Hay una versión nueva: ${esc(r.tag)}</b></p>` : ''}
     ${dev ? `<p>Equipo: ${esc(dev)}</p>` : ''}
@@ -2879,8 +2974,9 @@ async function reloadOpen() {
   if (!f) return;
   const top = wrap.scrollTop; const left = wrap.scrollLeft;
   f.view = sheet.view;
+  histRecord(); // lo propio todavía sin registrar, antes de tomar lo que llegó
   sheet = normalize(f);
-  undoSnap = null;
+  histReset();
   applyRO();
   refresh();
   wrap.scrollTop = top; wrap.scrollLeft = left;
