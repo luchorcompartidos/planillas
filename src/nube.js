@@ -299,7 +299,7 @@ async function repair(id) {
   const y = ys.get(id);
   const f = await getFile(id);
   if (!y || !f || !uid || HY.sameContent(y, f)) return;
-  const file = { ...f, ...HY.toFile(y), id, view: f.view };
+  const file = HY.keepViews({ ...f, ...HY.toFile(y), id, view: f.view }, f);
   await putFile(file, true);
   prevPut.delete(id);
   if (H) await Promise.race([H.remoteChanged(id, false, null, true), wait(4000)]);
@@ -602,6 +602,7 @@ async function remoteDoc(id, d) {
   if (local && local.view) file.view = local.view; // la vista (Reporte, Ficha, Grilla) es de cada dispositivo
   else if (content.json && content.json.view) file.view = content.json.view;
   else delete file.view;
+  HY.keepViews(file, local); // y la de cada hoja más (v0.0.27)
   const before = puts;
   await putFile(file, true);
   if (ys.get(id) === y) await saveY(id, true);

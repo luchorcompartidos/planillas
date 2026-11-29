@@ -596,3 +596,26 @@ body.ro .formula { background: #F4F4F4; }
   .dialog { max-width: 480px; }
   .file-title { max-width: 40vw; }
 }
+
+/* Varias hojas (v0.0.27): pestañas abajo, como Excel (arriba de la barra de la vista). Sin :has ni color-mix. */
+.hojabar { display: flex; align-items: stretch; flex: none; background: var(--encab); border-top: 1px solid var(--encab-borde); min-height: 34px; }
+.kb-open .hojabar { display: none; }
+.hj-tabs { display: flex; flex: 1; min-width: 0; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+.hj-tabs::-webkit-scrollbar { display: none; }
+.hj {
+  flex: none; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  border: 0; border-right: 1px solid var(--encab-borde); border-top: 3px solid transparent; background: transparent;
+  color: var(--texto-2); font-size: 13px; padding: 4px 14px 5px;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+}
+.hj.on { background: #fff; color: var(--verde); font-weight: 700; border-top-color: var(--verde); }
+.hj:active { background: var(--verde-claro); }
+.hj-add { flex: none; width: 42px; border: 0; border-left: 1px solid var(--encab-borde); background: transparent; color: var(--verde); font-size: 22px; font-weight: 700; line-height: 1; }
+.hj-add:active { background: var(--verde-claro); }
+.hojabar.aviso { align-items: center; padding: 2px 4px 2px 12px; font-size: 13px; color: var(--texto-2); }
+.hojabar.aviso span { flex: 1; min-width: 0; }
+body.ro .hj-add { display: none; }
+/* Configuración (⋮ → Configuración…) */
+.aj-row { display: flex; align-items: flex-start; gap: 10px; padding: 4px 0; }
+.aj-row input { flex: none; width: 20px; height: 20px; margin: 2px 0 0; accent-color: var(--verde); }
+.aj-row small { color: var(--texto-2); line-height: 1.35; }

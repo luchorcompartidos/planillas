@@ -55,6 +55,7 @@ import { takeBase, diff as histDiff, advance as histAdvance, apply as histApply,
 import { initPwa, canOfferInstall, installApp } from './pwa.js';
 import { initCuenta, cuentaUser, nubeInfo, nubeAdopt, nubeIsAccount, nubeMod, openAccount } from './cuenta-ui.js';
 import { importAny, ImportError, toXlsx, toCsv, safeName, toNumber, toDate } from './transfer.js';
+import { toWork, toStored, hojasOf, countHojas, checkName, nextName as nextHojaName, nextOrder, H0 } from './hojas.js';
 import {
   listFiles, getFile, putFile, deleteFile, newId, savePending, clearPending, recoverPending, storageKind,
 } from './store.js';
@@ -87,6 +88,9 @@ const repScroll = $('rep-scroll');
 //   merges: ['A1:C1', 'B3:B5'] celdas combinadas (v0.0.25; se ve la de arriba a la izquierda; [] = ninguna) }
 //   (lo inmovilizado del Reporte va en vista.frz = { e, r, c }, v0.0.26)
 // (detalle del formato en transfer.js)
+// Varias hojas (v0.0.27, hojas.js): lo de arriba de «sheet» es la hoja que se ve (sheet.ha); las demás esperan en
+// sheet.hojas. Al guardar, toStored() deja arriba la primera hoja (así se guarda y se sincroniza). Lo que es de cada
+// hoja y de este dispositivo (Deshacer, zoom, candado, buscador del Reporte) usa hkey() en vez de sheet.id.
 let sheet = null;
 let sel = { r: 0, c: 0 };
 let editing = false;
@@ -110,6 +114,8 @@ let zg = 1; let zr = 1;
 const INMOV_KEY = 'planillas-inmov';
 let inm = {};
 
+// Clave de la hoja que se ve (la primera: el id de la planilla, como antes de la v0.0.27)
+const hkey = () => (!sheet ? null : sheet.ha && sheet.ha !== H0 ? `${sheet.id}#${sheet.ha}` : sheet.id);
 const getCell = (r, c) => sheet.cells[ref(r, c)] || '';
 function setCell(r, c, v) {
   const k = ref(r, c);
@@ -185,14 +191,14 @@ function flushNow() {
   clearTimeout(saveTimer); saveTimer = 0;
   if (!dirty || !sheet) return saving;
   dirty = false;
-  const copy = JSON.parse(JSON.stringify(sheet));
+  const copy = toStored(JSON.parse(JSON.stringify(sheet)));
   saving = saving.then(() => putFile(copy)).then(clearPending).catch(() => { dirty = true; snack('No se pudo guardar'); });
   return saving;
 }
 // Al salir de la app o cerrar la pestaña: copia sincrónica (por si IndexedDB no llega) y guardado
 function onLeave() {
   commit();
-  if (dirty && sheet) savePending(sheet);
+  if (dirty && sheet) savePending(toStored(sheet));
   flushNow();
 }
 window.addEventListener('pagehide', onLeave);
@@ -216,7 +222,7 @@ function refreshVolatile() {
 const hist = makeHistory();
 let hBase = null; let hId = null; let hQueued = false; let hTimer = 0;
 let snackUndoN = null; // entrada que deshace el botón del aviso que está a la vista (-1 = Rehacer)
-function histReset() { hBase = sheet ? takeBase(sheet) : null; hId = sheet ? sheet.id : null; paintUndo(); }
+function histReset() { hBase = sheet ? takeBase(sheet) : null; hId = hkey(); paintUndo(); }
 function histSchedule() {
   const was = hQueued;
   hQueued = true;
@@ -228,13 +234,13 @@ function histSchedule() {
 function histRecord(label, opts = {}) {
   hQueued = false; clearTimeout(hTimer);
   if (!sheet) { hBase = null; hId = null; return null; }
-  if (!hBase || hId !== sheet.id || isRO()) { histReset(); return null; }
+  if (!hBase || hId !== hkey() || isRO()) { histReset(); return null; }
   const ch = histDiff(hBase, sheet, opts);
   // La grilla que solo creció (ir a un registro nuevo, elegir una celda más allá del borde) no es un paso propio:
   // va junto con el próximo cambio (deshacer lo escrito ahí también la vuelve a achicar)
   if (!label && ch.length && ch.every((x) => x[0] === 'm' && (x[1] === 'rows' || x[1] === 'cols') && x[3] > x[2])) { paintUndo(); return null; }
   histAdvance(hBase, ch, sheet);
-  const e = ch.length ? hist.push(sheet.id, ch, label) : null;
+  const e = ch.length ? hist.push(hkey(), ch, label) : null;
   if (e && snackUndoN != null && snackUndoN !== e.n) { hideSnack(); snackUndoN = null; }
   paintUndo();
   return e;
@@ -262,13 +268,13 @@ function stepHist(back) {
   // Escribiendo en una celda: Deshacer primero descarta lo escrito (como Excel)
   if (editing) { const typed = formula.value !== original; cancel(); if (typed && back) return; }
   histRecord();
-  const h = hist.of(sheet.id);
+  const h = hist.of(hkey());
   const from = back ? h.undo : h.redo;
   const e = from.pop();
   if (!e) { snack(back ? 'No hay nada para deshacer' : 'No hay nada para rehacer'); paintUndo(); return; }
   const what = e.label || autoLabel(e.ch);
   const { done, skipped } = histApply(sheet, e.ch, back);
-  hBase = takeBase(sheet); hId = sheet.id;
+  hBase = takeBase(sheet); hId = hkey();
   if (!done) {
     paintUndo();
     snack(skipped ? `No se pudo ${back ? 'deshacer' : 'rehacer'} «${what}»: ${skipped === 1 ? 'eso cambió' : 'todo eso cambió'} después en otro dispositivo o por otra persona` : `Ya estaba así: «${what}»`);
@@ -296,7 +302,7 @@ function stepHist(back) {
 function paintUndo() {
   const u = $('btn-undo'); const r = $('btn-redo');
   if (!u || !r) return;
-  const h = sheet ? hist.of(sheet.id) : { undo: [], redo: [] };
+  const h = sheet ? hist.of(hkey()) : { undo: [], redo: [] };
   const lu = h.undo[h.undo.length - 1]; const lr = h.redo[h.redo.length - 1];
   u.disabled = !lu && !hQueued; r.disabled = !lr;
   u.title = lu ? `Deshacer: ${lu.label || autoLabel(lu.ch)} (Ctrl+Z)` : 'Deshacer (Ctrl+Z)';
@@ -1493,7 +1499,7 @@ function grab(cut) {
     vals.push(vr); sty.push(sr); seen.push(wr);
   }
   // Al portapapeles va lo que se ve (resultados, como Excel); dentro de la app, las fórmulas (from: para correr sus referencias)
-  clip = { text: toTsv(seen), vals, sty, cut: cut ? { id: sheet.id, ...R } : null, from: { r: R.r1, c: R.c1 } };
+  clip = { text: toTsv(seen), vals, sty, cut: cut ? { id: hkey(), ...R } : null, from: { r: R.r1, c: R.c1 } };
   return R;
 }
 async function copySel(cut, ev) {
@@ -1524,8 +1530,8 @@ async function pasteSel(textFromEvent) {
   if (R.r1 + H > 10000 || R.c1 + W > 702) { snack('No entra: se pasa del tamaño permitido'); return; }
   const dest = { r1: R.r1, c1: R.c1, r2: R.r1 + H - 1, c2: R.c1 + W - 1 };
   // Mover dentro de la misma planilla (v0.0.23): las fórmulas que apuntan a lo movido lo siguen (como Excel)
-  const mv = cutFrom && cutFrom.id === sheet.id ? { src: cutFrom, dr: dest.r1 - cutFrom.r1, dc: dest.c1 - cutFrom.c1 } : null;
-  withUndo(`Pegado en ${rectName(dest)}${cutFrom && cutFrom.id !== sheet.id ? ' (de otra planilla: el original queda)' : ''}`, () => {
+  const mv = cutFrom && cutFrom.id === hkey() ? { src: cutFrom, dr: dest.r1 - cutFrom.r1, dc: dest.c1 - cutFrom.c1 } : null;
+  withUndo(`Pegado en ${rectName(dest)}${cutFrom && cutFrom.id !== hkey() ? ` (de otra ${cutFrom.id.split('#')[0] === sheet.id ? 'hoja' : 'planilla'}: el original queda)` : ''}`, () => {
     if (mv) {
       for (const [k, v] of Object.entries(sheet.cells)) {
         if (!isFormula(v)) continue;
@@ -1962,14 +1968,14 @@ tool('btn-fx', showFuncs);
 const clampZ = (z) => Math.round(Math.max(ZMIN, Math.min(ZMAX, z)) * 100) / 100;
 function zoomAll() { try { return JSON.parse(localStorage.getItem(ZOOM_KEY)) || {}; } catch { return {}; } }
 function loadZoom() {
-  const z = (sheet && zoomAll()[sheet.id]) || {};
+  const z = (sheet && zoomAll()[hkey()]) || {};
   zg = clampZ(z.g || 1); zr = clampZ(z.r || 1);
   wrap.style.setProperty('--zg', zg);
   reporte.style.setProperty('--zr', zr);
   loadInmov();
 }
 function inmovAll() { try { return JSON.parse(localStorage.getItem(INMOV_KEY)) || {}; } catch { return {}; } }
-function loadInmov() { inm = (sheet && inmovAll()[sheet.id]) || {}; }
+function loadInmov() { inm = (sheet && inmovAll()[hkey()]) || {}; }
 function inmovSet(k, patch) {
   if (!sheet) return;
   const x = { ...(inm[k] || {}), ...patch };
@@ -1980,7 +1986,7 @@ function inmovSet(k, patch) {
   if (JSON.stringify(next) === JSON.stringify(inm)) return;
   inm = next;
   const all = inmovAll();
-  if (Object.keys(inm).length) all[sheet.id] = inm; else delete all[sheet.id];
+  if (Object.keys(inm).length) all[hkey()] = inm; else delete all[hkey()];
   try { localStorage.setItem(INMOV_KEY, JSON.stringify(all)); } catch { /* nada */ }
 }
 function saveZoom() {
@@ -1988,7 +1994,7 @@ function saveZoom() {
   const all = zoomAll(); const cur = {};
   if (zg !== 1) cur.g = zg;
   if (zr !== 1) cur.r = zr;
-  if (cur.g || cur.r) all[sheet.id] = cur; else delete all[sheet.id];
+  if (cur.g || cur.r) all[hkey()] = cur; else delete all[hkey()];
   try { localStorage.setItem(ZOOM_KEY, JSON.stringify(all)); } catch { /* nada */ }
 }
 const zoomKind = () => (view === 'tabla' ? 'g' : view === 'reporte' ? 'r' : null);
@@ -2631,7 +2637,7 @@ function shiftVista(move) {
 }
 let rq = { id: null, q: '', chip: null, plegados: new Set() };
 function repState() {
-  if (rq.id !== sheet.id) { rq = { id: sheet.id, q: '', chip: null, plegados: new Set() }; $('rep-q').value = ''; }
+  if (rq.id !== hkey()) { rq = { id: hkey(), q: '', chip: null, plegados: new Set() }; $('rep-q').value = ''; }
   return rq;
 }
 // Orden de las columnas: el elegido en Configurar vista; las que no están en la lista, en su lugar natural.
@@ -2888,12 +2894,12 @@ function fitRepWidth(c) {
 // Ajustar al contenido una o varias columnas; devuelve la función para deshacerlo
 function fitRepCols(list) {
   const prev = vget('anchos') ? { ...vget('anchos') } : undefined;
-  const id = sheet.id;
+  const id = hkey();
   const a = { ...(prev || {}) };
   for (const c of list) { const px = fitRepWidth(c); if (px == null) delete a[c]; else a[c] = Math.max(REP_MIN, Math.min(REP_MAX, px)); }
   setVista('anchos', Object.keys(a).length ? a : undefined);
   repRedraw();
-  return () => { if (sheet.id !== id) return; setVista('anchos', prev); repRedraw(); };
+  return () => { if (hkey() !== id) return; setVista('anchos', prev); repRedraw(); };
 }
 function repRedraw() {
   if (view === 'reporte') { const top = repScroll.scrollTop; const left = repScroll.scrollLeft; renderReport(); repScroll.scrollTop = top; repScroll.scrollLeft = left; }
@@ -2935,12 +2941,12 @@ function rrEnd() {
   if (x.raf) cancelAnimationFrame(x.raf);
   x.el.classList.remove('drag');
   rrIgnore = Date.now() + 350;
-  const id = sheet.id;
+  const id = hkey();
   const prev = vget('anchos') ? { ...vget('anchos') } : undefined;
   if (x.moved && x.w != null) {
     setRepWidth(x.c, x.w);
     repRedraw();
-    snack(`Ancho de ${colTitle(x.c)}: ${x.w} px`, 'Deshacer', () => { if (sheet.id !== id) return; setVista('anchos', prev); repRedraw(); });
+    snack(`Ancho de ${colTitle(x.c)}: ${x.w} px`, 'Deshacer', () => { if (hkey() !== id) return; setVista('anchos', prev); repRedraw(); });
     rrTap = null;
     return;
   }
@@ -3197,9 +3203,9 @@ async function editFromReport(r, c) {
   });
   if (v === IR_FICHA) { sel = { r, c }; far = { r, c }; setView('ficha'); return; }
   if (v == null || v === old) return;
-  const id = sheet.id;
+  const id = hkey();
   const put = (x) => {
-    if (sheet.id !== id) return;
+    if (hkey() !== id) return;
     if (r >= sheet.rows) sheet.rows = r + 1;
     setCell(r, c, x);
     if (view === 'reporte') { const top = repScroll.scrollTop; const left = repScroll.scrollLeft; renderReport(); repScroll.scrollTop = top; repScroll.scrollLeft = left; }
@@ -3393,9 +3399,9 @@ cfgBody.addEventListener('click', (e) => {
     return;
   }
   if (e.target.closest('[data-autoall]')) {
-    const prev = vget('anchos'); const id = sheet.id;
+    const prev = vget('anchos'); const id = hkey();
     setVista('anchos', undefined); repRedraw();
-    snack('Anchos automáticos', 'Deshacer', () => { if (sheet.id !== id) return; setVista('anchos', prev); repRedraw(); });
+    snack('Anchos automáticos', 'Deshacer', () => { if (hkey() !== id) return; setVista('anchos', prev); repRedraw(); });
     return;
   }
   const mv = e.target.closest('[data-mv]');
@@ -3410,12 +3416,12 @@ cfgBody.addEventListener('click', (e) => {
 tool('cfg-ok', closeConfig);
 tool('cfg-reset', () => {
   if (!sheet.vista) { snack('La vista ya está en automático'); return; }
-  const prev = JSON.stringify(sheet.vista); const id = sheet.id;
+  const prev = JSON.stringify(sheet.vista); const id = hkey();
   delete sheet.vista; saveQuiet();
   repState().plegados = new Set(); repState().chip = null;
   cfgChanged();
   snack('Vista restablecida (automática)', 'Deshacer', () => {
-    if (sheet.id !== id) return;
+    if (hkey() !== id) return;
     sheet.vista = JSON.parse(prev); saveQuiet();
     if (view === 'reporte') renderReport();
     if (!cfg.hidden) renderConfig();
@@ -3470,7 +3476,9 @@ function nextName(files) {
   while (used.has(`Planilla ${i}`)) i++;
   return `Planilla ${i}`;
 }
-function normalize(f) {
+// Archivo guardado → «sheet» (en memoria), mostrando la hoja «want» (v0.0.27; sin «Varias hojas»: la primera)
+function normalize(stored, want = wantHoja(stored.id)) {
+  const f = toWork(stored, want);
   f.cells = f.cells || {};
   f.styles = f.styles || {};
   f.colW = f.colW || {};
@@ -3489,6 +3497,11 @@ async function openFile(f) {
   histRecord();
   if (sheet && f.id !== sheet.id) await flushNow();
   sheet = normalize(f);
+  try { localStorage.setItem(LAST_KEY, f.id); } catch { /* nada */ }
+  enterSheet();
+}
+// Lo que se hace al abrir una planilla o al pasar a otra hoja de la misma (v0.0.27)
+function enterSheet() {
   histReset();
   sel = { r: 0, c: 0 }; far = { r: 0, c: 0 }; rec = 1; repPos = null;
   closeConfig();
@@ -3496,11 +3509,185 @@ async function openFile(f) {
   if (document.activeElement && focusedField() != null) document.activeElement.blur();
   view = VIEWS.includes(sheet.view) ? sheet.view : legacyView;
   loadZoom();
-  try { localStorage.setItem(LAST_KEY, f.id); } catch { /* nada */ }
   setTitle();
   wrap.scrollTop = 0; wrap.scrollLeft = 0;
   applyRO();
   applyView();
+  paintHojas(true);
+}
+
+// ---------- Varias hojas por archivo (paso 9, 3c-3b-1, v0.0.27) ----------
+// Opcional (⋮ → Configuración…, de cada dispositivo; viene desactivada). Con la opción: pestañas abajo (tocar = ir a esa
+// hoja; tocar la que se ve o mantenerla apretada = Renombrar / Borrar; «+» = hoja nueva). Sin la opción se ve la primera
+// hoja y, si hay más, un aviso «Este archivo tiene N hojas». Desactivarla nunca borra hojas. La hoja que se ve es de cada
+// dispositivo (planillas-hoja = { [id]: hoja }), como la vista.
+const MULTI_KEY = 'planillas-varias-hojas';
+const HOJA_KEY = 'planillas-hoja';
+const multiOn = () => { try { return localStorage.getItem(MULTI_KEY) === '1'; } catch { return false; } };
+function hojaPrefs() { try { return JSON.parse(localStorage.getItem(HOJA_KEY)) || {}; } catch { return {}; } }
+const wantHoja = (id) => (multiOn() ? hojaPrefs()[id] || null : null);
+function setHojaPref() {
+  if (!sheet || !multiOn()) return;
+  const all = hojaPrefs();
+  if (sheet.ha && sheet.ha !== hojasOf(sheet)[0].id) all[sheet.id] = sheet.ha; else delete all[sheet.id];
+  try { localStorage.setItem(HOJA_KEY, JSON.stringify(all)); } catch { /* nada */ }
+}
+const hojaBar = $('hojabar');
+function paintHojas(scroll = false) {
+  if (!hojaBar) return;
+  const list = sheet ? hojasOf(sheet) : [];
+  if (!sheet || (!multiOn() && list.length < 2)) { hojaBar.hidden = true; hojaBar.innerHTML = ''; return; }
+  hojaBar.hidden = false;
+  if (!multiOn()) {
+    hojaBar.className = 'hojabar aviso';
+    hojaBar.innerHTML = `<span>Este archivo tiene ${list.length} hojas: se ve la primera («${esc(list[0].n)}»).</span>`
+      + '<button class="text-btn" type="button" data-act="on">Ver todas</button>';
+    return;
+  }
+  hojaBar.className = 'hojabar';
+  hojaBar.innerHTML = `<div class="hj-tabs" role="tablist" aria-label="Hojas">${list.map((h) => `<button class="hj${h.id === sheet.ha ? ' on' : ''}" type="button" role="tab" aria-selected="${h.id === sheet.ha}" data-h="${esc(h.id)}">${esc(h.n)}</button>`).join('')}</div>`
+    + (isRO() ? '' : '<button class="hj-add" type="button" data-act="add" aria-label="Agregar una hoja" title="Agregar una hoja">+</button>');
+  if (scroll) { const on = hojaBar.querySelector('.hj.on'); if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+}
+function goHoja(id) {
+  if (!sheet || id === sheet.ha) return;
+  commit();
+  histRecord();
+  sheet = normalize(toStored(sheet), id);
+  setHojaPref();
+  enterSheet();
+}
+function stepHoja(d) {
+  if (!sheet || !multiOn()) return;
+  const list = hojasOf(sheet);
+  const i = list.findIndex((h) => h.id === sheet.ha) + d;
+  if (i >= 0 && i < list.length) goHoja(list[i].id);
+}
+function addHoja() {
+  if (!sheet) return;
+  if (isRO()) { roNotice(); return; }
+  commit();
+  histRecord();
+  const list = hojasOf(sheet);
+  const id = newId(); const n = nextHojaName(list);
+  sheet.hojas.push({ id, n, o: nextOrder(list), rows: MIN_ROWS, cols: MIN_COLS, cells: {}, styles: {}, colW: {}, rowH: {}, view: 'tabla' });
+  save();
+  goHoja(id);
+  snack(`Hoja nueva: «${n}» (tocala para renombrarla)`);
+}
+async function renameHoja(id) {
+  if (isRO()) { roNotice(); return; }
+  let text = 'Nombre de la hoja (hasta 31 letras, sin : \\ / ? * [ ]):';
+  let input = (hojasOf(sheet).find((h) => h.id === id) || {}).n || '';
+  for (;;) {
+    const name = await ask({ title: 'Renombrar hoja', text, input, ok: 'Guardar' });
+    if (name == null || !sheet) return;
+    const h = sheet.hojas.find((x) => x.id === id);
+    if (!h) return;
+    const r = checkName(hojasOf(sheet), name, id);
+    if (r.error) { text = r.error; input = name; continue; }
+    if (r.name === h.n) return;
+    h.n = r.name;
+    save();
+    paintHojas();
+    snack(`Hoja renombrada: «${r.name}»`);
+    return;
+  }
+}
+async function deleteHoja(id) {
+  if (isRO()) { roNotice(); return; }
+  const list = hojasOf(sheet);
+  if (list.length < 2) { snack('Es la única hoja: no se puede borrar'); return; }
+  const i = list.findIndex((h) => h.id === id);
+  if (i < 0) return;
+  const h = list[i];
+  const n = Object.keys((id === sheet.ha ? sheet : sheet.hojas.find((x) => x.id === id) || {}).cells || {}).length;
+  const ok = await ask({
+    title: 'Borrar hoja',
+    text: `¿Borrar la hoja «${h.n}»${n === 1 ? ' con su celda con datos' : n ? ` con sus ${n} celdas con datos` : ''}? No se puede deshacer.`,
+    ok: 'Borrar', danger: true,
+  });
+  if (!ok || !sheet) return;
+  commit();
+  histRecord();
+  const fid = sheet.id;
+  if (id === H0) {
+    // La primera hoja guardada (la de arriba del archivo) no puede faltar: la siguiente pasa a ocupar su lugar
+    const nx = list[i + 1] || list[i - 1];
+    goHoja(nx.id);
+    const z = sheet.hojas.find((x) => x.id === H0);
+    Object.keys(z).forEach((k) => delete z[k]);
+    Object.assign(z, { id: H0, n: nx.n, o: nx.o });
+    sheet.hojas = sheet.hojas.filter((x) => x.id !== nx.id);
+    sheet.ha = H0;
+    hist.drop(fid); hist.drop(`${fid}#${nx.id}`);
+  } else {
+    if (sheet.ha === id) goHoja((list[i + 1] || list[i - 1]).id);
+    sheet.hojas = sheet.hojas.filter((x) => x.id !== id);
+    hist.drop(`${fid}#${id}`);
+  }
+  save();
+  setHojaPref();
+  histReset();
+  loadZoom();
+  paintHojas(true);
+  snack(`Hoja borrada: «${h.n}»`);
+}
+function hojaMenu(id) {
+  const h = hojasOf(sheet).find((x) => x.id === id);
+  if (!h) return;
+  if (isRO()) { snack(`Hoja «${h.n}» (solo podés verla)`); return; }
+  showMenu(`Hoja «${h.n}»`, [
+    { label: 'Renombrar…', fn: () => renameHoja(id) },
+    { label: 'Borrar la hoja…', fn: () => deleteHoja(id), danger: true, disabled: hojasOf(sheet).length < 2 },
+    '-',
+    { label: 'Agregar una hoja', fn: addHoja },
+  ]);
+}
+function setMulti(on) {
+  try { localStorage.setItem(MULTI_KEY, on ? '1' : '0'); } catch { /* nada */ }
+  if (sheet) {
+    const list = hojasOf(sheet);
+    const want = on ? hojaPrefs()[sheet.id] : null;
+    const to = want && list.some((h) => h.id === want) ? want : list[0].id;
+    if (to !== sheet.ha) goHoja(to); else paintHojas(true);
+  }
+  const n = sheet ? countHojas(sheet.hojas ? toStored(sheet) : sheet) : 0;
+  snack(on ? 'Varias hojas: activado (pestañas abajo; «+» agrega una hoja)' : `Varias hojas: desactivado${n > 1 ? ' (no se borró ninguna hoja: se ve la primera)' : ''}`);
+}
+if (hojaBar) {
+  let lp = 0; let lpDone = false;
+  hojaBar.addEventListener('click', (e) => {
+    if (lpDone) { lpDone = false; return; }
+    const b = e.target.closest('button');
+    if (!b || !sheet) return;
+    if (b.dataset.act === 'add') addHoja();
+    else if (b.dataset.act === 'on') setMulti(true);
+    else if (b.dataset.h) { if (b.dataset.h === sheet.ha) hojaMenu(b.dataset.h); else goHoja(b.dataset.h); }
+  });
+  hojaBar.addEventListener('contextmenu', (e) => {
+    const b = e.target.closest('.hj');
+    if (!b || !sheet) return;
+    e.preventDefault();
+    hojaMenu(b.dataset.h);
+  });
+  // Mantener apretada una pestaña = su menú (también la que no se ve)
+  hojaBar.addEventListener('touchstart', (e) => {
+    const b = e.target.closest('.hj');
+    clearTimeout(lp); lpDone = false;
+    if (!b) return;
+    lp = setTimeout(() => { lpDone = true; if (b.dataset.h !== sheet.ha) goHoja(b.dataset.h); hojaMenu(b.dataset.h); }, 550);
+  }, { passive: true });
+  const stopLp = () => clearTimeout(lp);
+  hojaBar.addEventListener('touchmove', stopLp, { passive: true });
+  hojaBar.addEventListener('touchend', stopLp, { passive: true });
+  hojaBar.addEventListener('touchcancel', stopLp, { passive: true });
+}
+function showAjustes() {
+  openDialog('Configuración', `<label class="aj-row"><input type="checkbox" id="aj-hojas"${multiOn() ? ' checked' : ''}><span><b>Varias hojas por archivo</b><br>`
+    + '<small>Pestañas abajo para tener varias hojas en una misma planilla, como en Excel. Desactivarla no borra ninguna hoja: '
+    + 'las planillas que ya tienen varias muestran la primera, con un aviso. Se elige en cada dispositivo.</small></span></label>');
+  $('aj-hojas').addEventListener('change', (e) => setMulti(e.target.checked));
 }
 
 async function showFiles() {
@@ -3518,12 +3705,13 @@ async function renderFiles() {
   const info = nubeInfo();
   const item = (f) => {
     const n = Object.keys(f.cells || {}).length;
+    const nh = countHojas(f);
     const sh = info && info.shared.get(f.id);
     let nube = info && info.ids.has(f.id) ? (info.dirty.has(f.id) ? ' · <span class="nube-pend">sin subir</span>' : ' · en la nube') : '';
     if (sh && sh.role === 'owner') nube += ` · <span class="file-shared">compartida con ${personas(sh.n - 1)}</span>`;
     else if (sh) nube = `${info.dirty.has(f.id) ? ' · <span class="nube-pend">sin subir</span>' : ''} · <span class="file-shared">de ${esc(sh.ownerName || 'otra persona')} · ${ROLE_TXT[sh.role].toLowerCase()}</span>`;
     return `<li class="file-item${sheet && f.id === sheet.id ? ' current' : ''}" data-id="${esc(f.id)}">
-      <button class="file-open" type="button"><b>${esc(f.name)}</b><small>${esc(formatDate(f.updated))} · ${n} ${n === 1 ? 'celda' : 'celdas'} con datos${sheet && f.id === sheet.id ? ' · abierta' : ''}${nube}</small></button>
+      <button class="file-open" type="button"><b>${esc(f.name)}</b><small>${esc(formatDate(f.updated))} · ${nh > 1 ? `${nh} hojas · ` : ''}${n} ${n === 1 ? 'celda' : 'celdas'} con datos${nh > 1 ? ' en la primera' : ''}${sheet && f.id === sheet.id ? ' · abierta' : ''}${nube}</small></button>
       <button class="icon-btn file-more" type="button" aria-label="Opciones de ${esc(f.name)}">⋮</button></li>`;
   };
   const user = cuentaUser();
@@ -3744,7 +3932,8 @@ $('btn-file-menu').addEventListener('click', () => {
     '-',
     { label: 'Importar .xlsx o .csv…', fn: pickImport },
     { label: 'Mis planillas', fn: showFiles },
-    ...(canOfferInstall() || hasKeyboard() ? ['-'] : []),
+    '-',
+    { label: 'Configuración…', fn: showAjustes },
     ...(canOfferInstall() ? [{ label: 'Instalar como app…', fn: () => installApp({ openDialog, esc }) }] : []),
     ...(hasKeyboard() ? [{ label: 'Atajos de teclado (Ctrl+/)', fn: showKeys }] : []),
   ]);
@@ -3778,6 +3967,9 @@ const KEYS = [
     ['Ctrl+Mayús+L · E · R', 'Alinear a la izquierda · centro · derecha'],
     ['Tecla de menú · clic derecho', 'Menú de la celda'],
   ]],
+  ['Hojas (con «Varias hojas» activado)', [
+    ['Ctrl+AvPág · Ctrl+RePág', 'Hoja siguiente · anterior (en la app instalada)'],
+  ]],
   ['Reporte y Ficha', [
     ['Ctrl+F', 'Buscar en el Reporte'],
     ['AvPág · RePág', 'Registro siguiente · anterior (Ficha)'],
@@ -3805,6 +3997,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (mod && !e.shiftKey && k === 'o') { e.preventDefault(); pickImport(); return; }
   if (filesOpen()) return;
+  if (mod && !e.shiftKey && (e.key === 'PageDown' || e.key === 'PageUp') && multiOn()) { e.preventDefault(); stepHoja(e.key === 'PageDown' ? 1 : -1); return; }
   if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && /^Digit[123]$/.test(e.code)) {
     e.preventDefault(); setView(['reporte', 'ficha', 'tabla'][+e.code.slice(5) - 1]); return;
   }
@@ -3984,12 +4177,21 @@ async function reloadOpen() {
   const f = await getFile(sheet.id);
   if (!f) return;
   const top = wrap.scrollTop; const left = wrap.scrollLeft;
-  f.view = sheet.view;
+  const ha = sheet.ha; const v = sheet.view; const hn = (hojasOf(sheet).find((h) => h.id === ha) || {}).n;
   histRecord(); // lo propio todavía sin registrar, antes de tomar lo que llegó
-  sheet = normalize(f);
+  const w = normalize(f, ha);
+  if (w.ha !== ha) {
+    // La hoja que se veía se borró en otro dispositivo (v0.0.27): se pasa a la primera
+    sheet = w; setHojaPref(); enterSheet();
+    snack(`La hoja «${hn || ''}» se borró en otro dispositivo o por otra persona`);
+    return true; // ya avisó
+  }
+  w.view = v;
+  sheet = w;
   histReset();
   applyRO();
   refresh();
+  paintHojas();
   wrap.scrollTop = top; wrap.scrollLeft = left;
 }
 async function openOther(msg) {
@@ -4018,7 +4220,7 @@ const nubeHooks = {
   // quiet (v0.0.14): solo se vuelve a dibujar (lo de acá se fusionó con lo que había llegado), sin aviso
   remoteChanged: async (id, isNew, by, quiet) => {
     if (isNew) granted(id);
-    if (sheet && sheet.id === id) { await reloadOpen(); if (!quiet) snack(`"${sheet.name}" se actualizó con cambios ${by ? `de ${by}` : 'de otro dispositivo'}`); }
+    if (sheet && sheet.id === id) { const told = await reloadOpen(); if (!quiet && !told) snack(`"${sheet.name}" se actualizó con cambios ${by ? `de ${by}` : 'de otro dispositivo'}`); }
     if (id === openWhenArrives) {
       openWhenArrives = null;
       const f = await getFile(id);
