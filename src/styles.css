@@ -494,6 +494,11 @@ body.resizing.rz-fila, body.resizing.rz-fila * { cursor: row-resize !important; 
 .share-banner { display: block; width: 100%; border: 0; text-align: left; padding: 5px 12px; font-size: 13px; flex: none; background: #EEF3FB; color: #1F3B66; }
 .share-banner.ro { background: #FCEFE3; color: #6B3A10; }
 .share-banner b { font-weight: 600; }
+/* Hoja de Google (v0.0.32) */
+.share-banner.g-banner { background: #E6F4EA; color: #0D5223; }
+.share-banner.g-banner.warn { background: #FCEFE3; color: #6B3A10; }
+.files-google { flex: none; align-self: flex-start; margin: 6px 8px; }
+.file-g { color: #188038; }
 body.ro #btn-cut, body.ro #btn-paste, body.ro #btn-clear, body.ro #f-new, body.ro #f-del, body.ro #btn-add-field, body.ro .rz { display: none; }
 body.ro .formula { background: #F4F4F4; }
 .file-shared { color: #1F5FA8; }

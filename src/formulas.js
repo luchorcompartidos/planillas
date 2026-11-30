@@ -877,21 +877,23 @@ const sameSheet = (a, b) => a != null && b != null && String(a).toLowerCase() ==
 // Devuelve null si no se puede (función que no está, otra hoja que no viaja, mal escrita): ahí queda el valor.
 // sheets (v0.0.28): las hojas que van en el mismo libro (Set de nombres en minúsculas, o Map nombre en minúsculas →
 // nombre del otro lado); las referencias a otra hoja solo se traducen si su hoja está ahí.
-export function translateFormula(text, to, sheets = null) {
-  const from = to === 'en' ? 'es' : 'en';
+// opts (v0.0.32, Google Sheets): gs = sin «_xlfn.»; semi = la hoja de Google usa «;» y coma decimal (es_AR, de…):
+// así se escribe (to = 'en') y así se lee (to = 'es').
+export function translateFormula(text, to, sheets = null, opts = {}) {
+  const from = to === 'en' ? 'es' : (opts.semi ? 'es' : 'en');
   let tokens;
   try { tokens = tokenize(to === 'en' ? text.slice(1) : text.replace(/^=/, ''), from); parseTokens(tokens); } catch { return null; }
   let ok = true;
   const out = rebuild(tokens, (t) => {
-    if (t.type === 'fn') { const f = lookupFn(t.text); if (!f) { ok = false; return null; } return to === 'en' ? (f.x ? `_xlfn.${f.en}` : f.en) : f.es; }
+    if (t.type === 'fn') { const f = lookupFn(t.text); if (!f) { ok = false; return null; } return to === 'en' ? (f.x && !opts.gs ? `_xlfn.${f.en}` : f.en) : f.es; }
     if (t.type === 'sheet') { // sheets: Set (mismo nombre) o Map (nombre en minúsculas → nombre en el otro lado)
       const low = String(t.n).toLowerCase();
       if (!sheets || !sheets.has(low)) { ok = false; return null; }
       return quoteSheet(sheets instanceof Map ? sheets.get(low) : t.n, to);
     }
     if (t.type === 'name') { ok = false; return null; }
-    if (t.type === 'sep') return to === 'en' ? ',' : ';';
-    if (t.type === 'num') return to === 'en' ? t.text.replace(',', '.') : t.text.replace('.', ',');
+    if (t.type === 'sep') return to === 'en' ? (opts.semi ? ';' : ',') : ';';
+    if (t.type === 'num') return to === 'en' && !opts.semi ? t.text.replace(',', '.') : t.text.replace('.', ',');
     if (t.type === 'bool') return to === 'en' ? (t.v ? 'TRUE' : 'FALSE') : (t.v ? 'VERDADERO' : 'FALSO');
     if (t.type === 'err') return to === 'en' ? (ERR_EN[t.v] || t.text) : t.v;
     return null;
@@ -899,6 +901,9 @@ export function translateFormula(text, to, sheets = null) {
   if (!ok) return null;
   return to === 'en' ? out : `=${out}`;
 }
+// Google Sheets (v0.0.32): nombres en inglés (sin «_xlfn.») y separadores según la configuración regional de la hoja
+export const toGoogle = (text, semi) => translateFormula(text, 'en', null, { gs: true, semi });
+export const fromGoogle = (text, semi) => translateFormula(text, 'es', null, { gs: true, semi });
 
 // Mueve las referencias de una fórmula. fn({ r, c }) → { r, c } nuevo o null (= #¡REF!). Las absolutas ($)
 // se mueven igual al insertar/borrar (como Excel); al copiar se usa offsetRefs, que respeta los $.

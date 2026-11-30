@@ -112,7 +112,7 @@ function otherAccountIds() {
 }
 async function localFiles() {
   const other = otherAccountIds();
-  return (await listFiles()).filter((f) => !meta[f.id] && !other.has(f.id));
+  return (await listFiles()).filter((f) => !meta[f.id] && !other.has(f.id) && !f.g); // hojas de Google (v0.0.32): no van a la nube propia
 }
 
 // ---------- Arranque y cierre ----------

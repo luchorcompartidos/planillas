@@ -196,6 +196,8 @@ function lastUsed() {
 let saveTimer = 0;
 let dirty = false;
 let saving = Promise.resolve();
+let gs = null; // gsheets.js, hojas de Google (v0.0.32), cargado al usarlo
+let gsLoading = null;
 function save() {
   if (!sheet) return;
   calcGen++; // las fórmulas se vuelven a calcular
@@ -225,7 +227,7 @@ function flushNow() {
   if (!dirty || !sheet) return saving;
   dirty = false;
   const copy = toStored(JSON.parse(JSON.stringify(sheet)));
-  saving = saving.then(() => putFile(copy)).then(clearPending).catch(() => { dirty = true; snack('No se pudo guardar'); });
+  saving = saving.then(() => putFile(copy)).then(clearPending).then(() => { if (copy.g && gs) gs.localSaved(copy); }).catch(() => { dirty = true; snack('No se pudo guardar'); });
   return saving;
 }
 // Al salir de la app o cerrar la pestaña: copia sincrónica (por si IndexedDB no llega) y guardado
@@ -4013,6 +4015,7 @@ async function openFile(f) {
   sheet = normalize(f);
   try { localStorage.setItem(LAST_KEY, f.id); } catch { /* nada */ }
   enterSheet();
+  gWatch();
 }
 // Lo que se hace al abrir una planilla o al pasar a otra hoja de la misma (v0.0.27)
 function enterSheet() {
@@ -4089,6 +4092,7 @@ function stepHoja(d) {
 function bookDo(label, ops, target, { post = null, msg = label, focus = null } = {}) {
   if (!sheet) return null;
   if (isRO()) { roNotice(); return null; }
+  if (sheet.g && ops.some((o) => o.t === 'add')) { snack('En una hoja de Google, por ahora solo se trabaja con su primera pestaña'); return null; }
   commit();
   histRecord();
   xTake();
@@ -4307,6 +4311,7 @@ async function renderFiles() {
     const nh = countHojas(f);
     const sh = info && info.shared.get(f.id);
     let nube = info && info.ids.has(f.id) ? (info.dirty.has(f.id) ? ' · <span class="nube-pend">sin subir</span>' : ' · en la nube') : '';
+    if (f.g) nube = ' · <span class="file-g">hoja de Google</span>';
     if (sh && sh.role === 'owner') nube += ` · <span class="file-shared">compartida con ${personas(sh.n - 1)}</span>`;
     else if (sh) nube = `${info.dirty.has(f.id) ? ' · <span class="nube-pend">sin subir</span>' : ''} · <span class="file-shared">de ${esc(sh.ownerName || 'otra persona')} · ${ROLE_TXT[sh.role].toLowerCase()}</span>`;
     return `<li class="file-item${sheet && f.id === sheet.id ? ' current' : ''}" data-id="${esc(f.id)}">
@@ -4319,12 +4324,14 @@ async function renderFiles() {
     const other = (f) => { const sh = info.shared.get(f.id); return !!sh && sh.role !== 'owner'; };
     const mine = files.filter((f) => info.ids.has(f.id) && !other(f));
     const withMe = files.filter((f) => info.ids.has(f.id) && other(f));
-    const here = files.filter((f) => !info.ids.has(f.id));
+    const here = files.filter((f) => !info.ids.has(f.id) && !f.g);
     html = info.invites ? `<li class="file-inv"><button class="text-btn" id="files-invites" type="button">✉ ${info.invites === 1 ? 'Tenés 1 invitación' : `Tenés ${info.invites} invitaciones`} para ver planillas compartidas</button></li>` : '';
     html += `<li class="file-sec">En tu cuenta</li>${mine.map(item).join('') || `<li class="file-empty">${info.synced ? 'Todavía no hay planillas en tu cuenta.' : 'Conectando con la nube…'}</li>`}`;
     if (withMe.length) html += `<li class="file-sec">Compartidas conmigo</li>${withMe.map(item).join('')}`;
     if (here.length) html += `<li class="file-sec">Solo en este dispositivo</li>${here.map(item).join('')}`;
-  } else html = files.map(item).join('');
+  } else html = files.filter((f) => !f.g).map(item).join('');
+  const gfiles = files.filter((f) => f.g); // v0.0.32
+  if (gfiles.length) html += `<li class="file-sec">Hojas de Google</li>${gfiles.map(item).join('')}`;
   $('file-list').innerHTML = html;
   let note;
   if (info) {
@@ -4368,6 +4375,7 @@ $('file-list').addEventListener('click', async (e) => {
 });
 
 function fileMenu(f) {
+  if (f.g) { gFileMenu(f); return; }
   const role = myRole(f.id);
   showMenu(f.name, [
     { label: 'Abrir', fn: async () => { hideFiles(); if (f.id !== sheet.id) await openFile(await getFile(f.id) || f); } },
@@ -4400,7 +4408,9 @@ async function duplicateFile(f) {
   let i = 2;
   while (files.some((x) => x.name === name)) name = `${full.name} (copia ${i++})`;
   const now = Date.now();
-  await addFile({ ...JSON.parse(JSON.stringify(full)), id: newId(), name, created: now, updated: now });
+  const dup = { ...JSON.parse(JSON.stringify(full)), id: newId(), name, created: now, updated: now };
+  delete dup.g; // copia de una hoja de Google (v0.0.32): planilla común de la app
+  await addFile(dup);
   await showFiles();
   snack(`Copia creada: ${name}`);
 }
@@ -4909,6 +4919,121 @@ function applyRO() {
     : `👥 De <b>${esc(sh.ownerName || 'otra persona')}</b> · ${sh.role === 'view' ? '<b>Solo podés ver</b>' : 'Podés editar'}`;
 }
 $('share-banner').addEventListener('click', () => { if (sheet) showShare(sheet.id); });
+
+// ---------- Hojas de Google en vivo (paso 22a, v0.0.32) ----------
+// gsheets.js (cargado al usarlo) lee y escribe celda por celda con la API de Google Sheets y consulta cada 8 s
+// mientras la hoja está abierta. Acá: abrirla desde Mis planillas, la banda de arriba y lo que el módulo le pide a la app.
+function gsLoad() {
+  if (!gsLoading) gsLoading = import('./gsheets.js').then((m) => { m.initGoogleSheets(gsHooks); gs = m; return m; }).catch((e) => { gsLoading = null; throw e; });
+  return gsLoading;
+}
+const gsHooks = {
+  // Sin cerrar la celda que se está escribiendo (commit): solo se guarda lo que ya está
+  flush: async () => { await flushNow(); },
+  // Celdas que se están escribiendo (en la Grilla o en un campo de la Ficha): lo de Google para esas, en la próxima vuelta
+  busy: () => {
+    const k = [];
+    if (editing) k.push(ref(sel.r, sel.c));
+    const fc = view === 'ficha' ? focusedField() : null;
+    if (fc != null) k.push(ref(rec, fc));
+    return k;
+  },
+  reload: async (id, n) => {
+    if (sheet && sheet.id === id) {
+      await reloadOpen();
+      if (n) snack(n === 1 ? 'Llegó 1 cambio de la hoja de Google' : `Llegaron ${n} cambios de la hoja de Google`);
+    }
+    if (filesOpen()) await renderFiles();
+  },
+  status: (id) => { if (sheet && sheet.id === id) paintG(); },
+};
+const gUrl = (g) => `https://docs.google.com/spreadsheets/d/${encodeURIComponent(g.id)}/edit${g.sid != null ? `#gid=${g.sid}` : ''}`;
+function gWatch() {
+  if (sheet && sheet.g) {
+    gsLoad().then((G) => { G.watch(sheet && sheet.g ? sheet.id : null); G.preload(); paintG(); }).catch(() => snack('No se pudo cargar lo de Google (¿sin conexión?)'));
+  } else if (gs) gs.watch(null);
+  paintG();
+}
+const G_TXT = { idle: 'conectando…', sync: 'actualizando…', ok: 'al día', offline: 'sin conexión: lo escrito se manda al volver', auth: 'tocá para reconectar con Google' };
+function paintG() {
+  const b = $('g-banner');
+  const on = !!(sheet && sheet.g);
+  b.hidden = !on;
+  if (!on) return;
+  const st = gs ? gs.status() : { st: 'idle', msg: '' };
+  b.classList.toggle('warn', st.st === 'auth' || st.st === 'error' || st.st === 'offline');
+  b.innerHTML = `<b>Hoja de Google</b> · ${esc(sheet.g.tab || '')} · ${esc(st.st === 'error' ? st.msg : G_TXT[st.st] || '')}`;
+}
+function gErr(e) {
+  if (e && e.cancel) return;
+  console.warn('Planillas (Google Sheets)', e);
+  snack(e && e.popup ? 'El navegador bloqueó la ventana de Google: permití ventanas emergentes para este sitio y probá de nuevo' : `Google: ${e && e.message ? e.message : e}`);
+}
+async function gReconnect() {
+  let G;
+  try { G = await gsLoad(); } catch { snack('No se pudo cargar lo de Google (¿sin conexión?)'); return; }
+  try { await G.connect(); } catch (e) { gErr(e); return; }
+  snack('Conectado con Google');
+  G.syncNow();
+}
+$('g-banner').addEventListener('click', () => {
+  if (!sheet || !sheet.g) return;
+  const st = gs ? gs.status().st : 'idle';
+  if (st === 'auth') { gReconnect(); return; }
+  showMenu(sheet.name, [
+    { label: 'Actualizar ahora', fn: () => { if (gs) gs.syncNow(); } },
+    { label: 'Reconectar con Google', fn: gReconnect },
+    { label: 'Abrir en Google Sheets', fn: () => window.open(gUrl(sheet.g), '_blank') },
+  ]);
+});
+// Mis planillas → «Abrir hoja de Google…»: permiso, selector de Google y la hoja queda como planilla de la lista
+async function openGoogleSheet() {
+  let G;
+  try { G = await gsLoad(); } catch { snack('No se pudo cargar lo de Google (¿sin conexión?)'); return; }
+  let picked;
+  try { picked = await G.pick(); } catch (e) { gErr(e); return; }
+  if (!picked) return;
+  const files = await listFiles();
+  const old = files.find((x) => x.g && x.g.id === picked.id);
+  if (old) { hideFiles(); if (!sheet || sheet.id !== old.id) await openFile(await getFile(old.id) || old); snack(`Ya estaba en la lista: "${old.name}"`); return; }
+  snack('Leyendo la hoja de Google…');
+  const id = newId();
+  let d;
+  try { d = await G.fetchNew(picked.id, id); } catch (e) { gErr(e); return; }
+  const now = Date.now();
+  const f = { id, name: d.name || picked.name || 'Hoja de Google', created: now, updated: now, rows: Math.max(d.rows, MIN_ROWS), cols: Math.max(d.cols, MIN_COLS), cells: d.cells, styles: {}, colW: {}, rowH: {}, view: 'tabla', g: d.g };
+  await putFile(f, true); // no va a la nube propia
+  hideFiles();
+  await openFile(f);
+  snack(d.tabs > 1 ? `Abierta: "${f.name}" (por ahora, solo su primera pestaña: «${d.g.tab}»)` : `Abierta: "${f.name}"`);
+}
+$('files-google').addEventListener('click', openGoogleSheet);
+// En la web, la ventana de Google tiene que salir enseguida después del toque: se carga ya al apoyar el dedo
+$('files-google').addEventListener('pointerdown', () => { if (!isNative) gsLoad().then((G) => G.preload()).catch(() => {}); });
+function gFileMenu(f) {
+  showMenu(f.name, [
+    { label: 'Abrir', fn: async () => { hideFiles(); if (!sheet || f.id !== sheet.id) await openFile(await getFile(f.id) || f); } },
+    { label: 'Abrir en Google Sheets', fn: () => window.open(gUrl(f.g), '_blank') },
+    { label: 'Renombrar (solo en la app)', fn: () => renameFile(f) },
+    { label: 'Duplicar (copia común de la app)', fn: () => duplicateFile(f) },
+    '-',
+    ...EXPORTS.map((x) => ({ label: x.label, fn: () => exportFile(f, x.kind) })),
+    '-',
+    { label: 'Quitar de la lista', fn: () => removeGFile(f), danger: true },
+  ]);
+}
+async function removeGFile(f) {
+  const ok = await ask({ title: `¿Quitar "${f.name}"?`, text: 'Deja de estar en Mis planillas de este dispositivo. La hoja sigue igual en Google Drive (para volver: «Abrir hoja de Google…»). Lo escrito que todavía no se mandó a Google se pierde.', ok: 'Quitar', danger: true });
+  if (!ok) return;
+  const open = sheet && f.id === sheet.id;
+  if (open) { clearTimeout(saveTimer); dirty = false; await saving; if (gs) gs.watch(null); }
+  await deleteFile(f.id, true);
+  try { localStorage.removeItem(`planillas-g-${f.id}`); } catch { /* nada */ }
+  if (open) await openOther();
+  await showFiles();
+  snack(`"${f.name}" quitada de la lista (sigue en Google Drive)`);
+}
+
 
 // Invitaciones para mí: banda arriba, ⋮ → Invitaciones y Mis planillas
 let invitesNow = [];
