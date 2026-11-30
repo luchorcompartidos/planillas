@@ -309,6 +309,14 @@
 - 2026-11-29 Una operación de hojas nueva vacía el Rehacer de **todas** las hojas del archivo; un cambio en una hoja vacía el Rehacer de las hojas (además del de esa hoja).
 - 2026-11-29 Insertar/borrar filas o columnas y cortar/pegar guardan junto con su paso del Deshacer las fórmulas que corrieron en **otras hojas** (`e.x`, pasos `cell`; `otherFormulas` las anota en `xLog`): ↶ las vuelve atrás (resuelve el pendiente de la 3c-3b-2).
 - 2026-11-29 Borrar una hoja sigue preguntando antes (como Excel), con «Se puede deshacer con ↶».
+- 2026-11-30 **Google Sheets en vivo** (pedido del usuario: abrir y trabajar desde la app sobre una planilla de Google Drive que otra persona puede estar editando a la vez). Propuesta aceptada como **paso 22**, empezando por una **prueba chica (22a)** en un chat nuevo con Release Patch (estimada 25–40 %; el paso entero, 3 a 5 chats):
+  - Solo **hojas de cálculo de Google** (Google Sheets). Un `.xlsx` guardado en Drive no sirve para trabajar a la vez (hay que bajar y subir el archivo entero: el último pisa al otro); para esos, a lo sumo abrir una copia / guardar una copia.
+  - Leer y escribir **celda por celda** con la API de Google Sheets (no el archivo entero): lo del otro no se pisa salvo en la misma celda (queda lo último). Google no avisa al instante a una app externa (las notificaciones de Drive piden un servidor propio, que con Firebase gratis no hay): la app **consulta cada 5–10 s** mientras la planilla está abierta («casi en vivo»).
+  - Permiso extra para Sheets sobre el inicio con Google de la v0.0.20; preferir el permiso **solo para los archivos elegidos** con el selector de Google (`drive.file`, sin revisión de Google de la app). *A confirmar en la 22a:* que el selector (es web) ande dentro del APK y en las tablets.
+  - Fórmulas: se muestran los resultados que calcula Google y se traducen al editar (Google en inglés); funciones que el motor propio no tenga se ven bien pero se actualizan en la siguiente consulta.
+  - Formato: lo que la app maneja (negrita, colores, bordes, combinadas, anchos) va y viene; lo que no (formato condicional, gráficos, filtros de Google) tiene que quedar **intacto** (no borrarlo al escribir).
+  - Sin conexión: lo escrito espera y se manda al volver. Compartir lo maneja Google Drive (no el compartir propio de la app).
+  - 22a (prueba chica): elegir una hoja de Google, leer y escribir celdas y consultar los cambios cada pocos segundos; el resto (fórmulas, formato, sin conexión, varias hojas, vistas Reporte/Ficha sobre la hoja de Google) en los chats siguientes.
 ## C. Pendientes / dudas abiertas (completas)
 
 - [ ] Nombre de la app (y logo).
