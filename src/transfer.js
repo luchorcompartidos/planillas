@@ -507,8 +507,10 @@ function writeSheet(ws, file, calc, names) {
     if (st.fs) font.size = st.fs;
     if (Object.keys(font).length) cell.font = { name: 'Calibri', size: 11, ...font };
     if (st.bg) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: argb(st.bg) };
-    if (st.ha || st.va || st.wr) {
-      cell.alignment = { ...(st.ha ? { horizontal: st.ha } : {}), ...(st.va ? { vertical: st.va } : {}), ...(st.wr ? { wrapText: true } : {}) };
+    // Texto con renglones (v0.0.33): con «Ajustar texto», si no Excel lo muestra en una sola línea
+    const nl = typeof raw === 'string' && raw.indexOf('\n') >= 0 && !isFormula(raw);
+    if (st.ha || st.va || st.wr || nl) {
+      cell.alignment = { ...(st.ha ? { horizontal: st.ha } : {}), ...(st.va ? { vertical: st.va } : {}), ...(st.wr || nl ? { wrapText: true } : {}) };
     }
     if (st.bd) {
       const border = {};

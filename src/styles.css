@@ -84,6 +84,8 @@ button.fx:active { background: var(--verde-claro); color: var(--verde); }
 .formula {
   flex: 1; min-width: 0; font-size: 16px; padding: 6px 8px;
   border: 1px solid var(--encab-borde); border-radius: 4px;
+  /* cuadro de texto desde la v0.0.33 (renglones dentro de la celda): se ve como un campo de una línea */
+  font-family: inherit; line-height: 1.25; resize: none; overflow: hidden; white-space: pre; display: block; margin: 0; color: inherit; background: #fff;
 }
 .formula:focus, .name-box:focus { outline: 2px solid var(--verde); outline-offset: -1px; border-color: var(--verde); }
 
@@ -138,7 +140,11 @@ button.fx:active { background: var(--verde-claro); color: var(--verde); }
   position: absolute; z-index: 4; margin: 0; padding: 0 5px; font: calc(15px * var(--zg)) system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   border: 2px solid var(--verde); border-radius: 0; background: #fff; color: var(--texto); outline: none;
   box-shadow: 0 2px 8px rgba(0,0,0,.25);
+  /* cuadro de texto desde la v0.0.33: crece con los renglones */
+  line-height: 1.25; padding-top: calc(3px * var(--zg)); resize: none; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere;
 }
+/* Celda con renglones (v0.0.33): se ven todos, como en Google Sheets (la fila crece) */
+.grid td.ml { white-space: pre; }
 /* Ancho de columnas y alto de filas arrastrando el borde del encabezado (1e-1); doble toque = ajustar */
 .grid thead th, .grid tbody th { overflow: visible; }
 .grid thead th { text-overflow: clip; }
@@ -180,11 +186,13 @@ body.resizing.rz-fila, body.resizing.rz-fila * { cursor: row-resize !important; 
 .field-name small { color: var(--texto-2); font-weight: 400; font-style: normal; text-align: right; white-space: nowrap; }
 /* Tipo de dato del campo (3b): centrado entre el nombre y la referencia */
 .field-name .ft { font-style: normal; font-weight: 500; font-size: 11px; line-height: 1.5; color: var(--texto-2); background: #EEF2EF; border-radius: 8px; padding: 0 7px; white-space: nowrap; }
-.field input {
+.field input, .field textarea {
   display: block; width: 100%; font-size: 16px; padding: 9px 10px; background: #fff;
   border: 1px solid var(--encab-borde); border-radius: 6px;
 }
-.field input.num { text-align: right; }
+/* Campo de texto con renglones (v0.0.33): crece con lo escrito */
+.field textarea { font-family: inherit; color: inherit; line-height: 1.35; resize: none; overflow: hidden; margin: 0; min-height: 42px; }
+.field input.num, .field textarea.num { text-align: right; }
 /* Tipo de columna elegido (v0.0.24): el tipo es un botón; lista, casilla, calendario y aviso */
 .field-name button.ft { border: 0; font-family: inherit; cursor: pointer; padding: 1px 8px; }
 .field-name button.ft::after { content: ' ▾'; font-size: 9px; }
@@ -206,6 +214,7 @@ body.resizing.rz-fila, body.resizing.rz-fila * { cursor: row-resize !important; 
 .f-chk { display: flex; align-items: center; gap: 10px; min-height: 42px; }
 .field .f-chk input[type="checkbox"] { display: inline-block; width: 26px; height: 26px; margin: 0; accent-color: var(--verde); flex: none; }
 .f-chk span { font-size: 16px; color: var(--texto); }
+.field textarea:focus { outline: 2px solid var(--verde); outline-offset: -1px; border-color: var(--verde); }
 .field input:focus { outline: 2px solid var(--verde); outline-offset: -1px; border-color: var(--verde); }
 .add-field { margin-top: 4px; }
 
@@ -554,6 +563,7 @@ body.ro .formula { background: #F4F4F4; }
 .grid td.err { color: #B3261E; }
 .rep td.err { color: #F28B82; }
 .reporte.claro .rep td.err { color: #B3261E; }
+.rep td > div.ml { white-space: pre; }
 .rep td > div.wr { white-space: pre-line; overflow-wrap: anywhere; text-overflow: clip; }
 .field input.fx { background: #F4F7F5; color: var(--texto); }
 .field input.err { color: #B3261E; }

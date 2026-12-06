@@ -152,11 +152,11 @@ await page.$eval('#rep-q', (x) => { x.value = ''; x.dispatchEvent(new Event('inp
 // 6) Ficha: la fórmula se ve (sin editar) y se recalcula al cambiar un campo
 await page.tap(`${rcell(1, 1)}`); await wait(400);
 check('Ficha abierta', !(await page.$eval('#ficha', (x) => x.hidden)));
-check('Ficha: fórmula sin editar', await page.$eval('#ficha-fields input[data-c="3"]', (x) => x.readOnly && x.value === '14'), await page.$eval('#ficha-fields input[data-c="3"]', (x) => x.value));
+check('Ficha: fórmula sin editar', await page.$eval('#ficha-fields [data-c="3"]', (x) => x.readOnly && x.value === '14'), await page.$eval('#ficha-fields [data-c="3"]', (x) => x.value));
 check('Ficha: muestra la fórmula', await txt('.f-fx[data-fxc="3"]') === '=B2*C2');
-await page.$eval('#ficha-fields input[data-c="2"]', (x) => { x.focus(); x.value = '10'; x.dispatchEvent(new Event('input', { bubbles: true })); }); await wait(200);
-check('Ficha: recalcula', await page.$eval('#ficha-fields input[data-c="3"]', (x) => x.value) === '35');
-await page.tap('#ficha-fields input[data-c="3"]'); await wait(200);
+await page.$eval('#ficha-fields [data-c="2"]', (x) => { x.focus(); x.value = '10'; x.dispatchEvent(new Event('input', { bubbles: true })); }); await wait(200);
+check('Ficha: recalcula', await page.$eval('#ficha-fields [data-c="3"]', (x) => x.value) === '35');
+await page.tap('#ficha-fields [data-c="3"]'); await wait(200);
 check('Ficha: aviso al tocar la fórmula', /se cambia en la Grilla/.test(await snackTxt()), await snackTxt());
 await shot('7-ficha');
 

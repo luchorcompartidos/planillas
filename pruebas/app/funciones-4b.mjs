@@ -97,7 +97,7 @@ check('Reporte: Vence como fecha', rep.some((t) => t.includes('04/02/2026')), re
 await shot('3-reporte');
 // 4) Ficha (tocando la primera fila del Reporte)
 await page.tap('#rep-table tbody tr[data-r="1"] td:nth-child(2)'); await wait(400);
-check('Ficha: Vence como fecha', await page.$eval('#ficha-fields input[data-c="4"]', (x) => x.value) === '04/02/2026', await page.$eval('#ficha-fields input[data-c="4"]', (x) => x.value));
+check('Ficha: Vence como fecha', await page.$eval('#ficha-fields [data-c="4"]', (x) => x.value) === '04/02/2026', await page.$eval('#ficha-fields [data-c="4"]', (x) => x.value));
 await page.tap('.vb[data-v="tabla"]'); await wait(300);
 
 // 5) Volver a la app otro día: HOY() se recalcula (se simula cambiando la fecha del navegador)

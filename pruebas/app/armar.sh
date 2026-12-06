@@ -32,7 +32,10 @@ NODE_PATH=/tmp/ynm/node_modules "$ESB" $REPO/src/main.js --bundle --format=esm -
 # Para que las pruebas lean el contenido Yjs de la nube simulada (v0.0.14): src/hoja-y.js para Node
 NODE_PATH=/tmp/ynm/node_modules "$ESB" $REPO/src/hoja-y.js --bundle --platform=node --format=esm \
   --alias:yjs=/tmp/ynm/node_modules/yjs/src/index.js --outfile=/tmp/hoja-y-lib.mjs --log-level=error
-sed -e 's#<script type="module" src="./src/main.js"></script>#<link rel="stylesheet" href="./assets/app.css"><script type="module" src="./assets/app.js"></script>#' \
+# Enter en el celular (v0.0.33): con teclado de pantalla (pointer: coarse) Enter es salto de línea. Las pruebas de antes
+# escriben «texto\n» para confirmar: acá se simula un puntero fino salvo que la prueba ponga window.__enterCelular = true.
+FINO='<script>(function(){var m=window.matchMedia;if(!m)return;window.matchMedia=function(q){if(/pointer:\\s*coarse/.test(q)\&\&!window.__enterCelular)return{matches:false,media:q,addListener:function(){},removeListener:function(){},addEventListener:function(){},removeEventListener:function(){}};return m.call(window,q);};})();</script>'
+sed -e 's#<script type="module" src="./src/main.js"></script>#<link rel="stylesheet" href="./assets/app.css">'"$FINO"'<script type="module" src="./assets/app.js"></script>#' \
     -e 's/__APP_VERSION__/0.0.4-prueba/g' $REPO/index.html > $D/index.html
 ls -la $D/assets | head
 pkill -f "app-prueba-servidor" 2>/dev/null || true

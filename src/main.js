@@ -294,6 +294,7 @@ function withUndo(text, fn) {
   const e = histRecord(text, { vista: true });
   refresh();
   undoSnack(text, e);
+  return e;
 }
 function undoSnack(text, e) {
   snack(text, 'Deshacer', () => stepHist(true));
@@ -319,7 +320,11 @@ function stepHist(back) {
     paintUndo(); return;
   }
   const what = e.label || autoLabel(e.ch);
+  // Insertar/borrar en una hoja de Google (v0.0.33): deshacer hace la operación contraria también en Google
+  const gid = e.gop && sheet.g && gs ? sheet.id : null;
+  if (gid) gs.holdOn(gid);
   let { done, skipped } = histApply(sheet, e.ch, back);
+  if (gid && (!done || skipped)) gs.holdOff(gid); // a medias: lo cambiado va como cambios de celdas
   if (e.x) { const r = applyCells(otherCells, e.x, back); done += r.done; skipped += r.skipped; }
   hBase = takeBase(sheet); hId = hkey();
   if (!done) {
@@ -329,6 +334,7 @@ function stepHist(back) {
   }
   (back ? h.redo : h.undo).push(e);
   save(); hQueued = false; clearTimeout(hTimer); // lo deshecho no es un cambio nuevo para el historial
+  if (gid && !skipped) gStruct(gid, back ? { ...e.gop, delta: -e.gop.delta } : e.gop);
   refresh();
   // En la Grilla, la celda activa va a lo deshecho (la primera celda tocada)
   if (view === 'tabla') {
@@ -429,10 +435,20 @@ function shift(axis, at, delta) {
   if (fz && at < fz) sheet.frz = { ...sheet.frz, [axis]: Math.max(0, fz + delta) };
   if (delta > 0) { if (axis === 'r') sheet.rows++; else sheet.cols++; }
 }
-const insertRow = (at) => withUndo(`Fila insertada (${at + 1})`, () => { shift('r', at, 1); });
-const insertCol = (at) => withUndo(`Columna insertada (${colName(at)})`, () => { shift('c', at, 1); });
-const deleteRow = (at) => withUndo(`Fila ${at + 1} borrada`, () => { shift('r', at, -1); });
-const deleteCol = (at) => withUndo(`Columna ${colName(at)} borrada`, () => { shift('c', at, -1); });
+// Insertar o borrar con Deshacer (v0.0.33: en una hoja de Google, también se inserta o borra en Google, así allá se corre
+// todo, hasta lo que la app no ve; el paso guarda la operación para hacer la contraria al deshacer)
+function structOp(text, axis, at, delta) {
+  const gid = sheet && sheet.g && gs ? sheet.id : null;
+  if (gid) gs.holdOn(gid);
+  let did = false;
+  const e = withUndo(text, () => { shift(axis, at, delta); did = true; });
+  if (did && e) e.gop = { axis, at, delta };
+  if (gid) { if (did) gStruct(gid, { axis, at, delta }); else gs.holdOff(gid); }
+}
+const insertRow = (at) => structOp(`Fila insertada (${at + 1})`, 'r', at, 1);
+const insertCol = (at) => structOp(`Columna insertada (${colName(at)})`, 'c', at, 1);
+const deleteRow = (at) => structOp(`Fila ${at + 1} borrada`, 'r', at, -1);
+const deleteCol = (at) => structOp(`Columna ${colName(at)} borrada`, 'c', at, -1);
 
 // ---------- Dibujo de la grilla ----------
 // Formato de una celda → CSS en línea (anchos de Excel en caracteres → px; altos en puntos → px)
@@ -490,6 +506,7 @@ function render() {
   // Filas con «Ajustar texto» en alguna celda: crecen en alto y, sin alineación vertical, van abajo (como Excel)
   const wrapRows = new Set();
   for (const [k, st] of Object.entries(styles)) { if (st && st.wr) { const p = parseRef(k); if (p) wrapRows.add(p.r); } }
+  for (const [k, v] of Object.entries(sheet.cells)) { if (isMl(v)) { const p = parseRef(k); if (p) wrapRows.add(p.r); } } // con renglones (v0.0.33)
   const wCss = [];
   // Bordes (v0.0.24): la línea entre dos celdas es la de abajo/derecha de una o la de arriba/izquierda de la otra
   const anyBd = Object.values(styles).some((st) => st && st.bd);
@@ -575,6 +592,7 @@ function render() {
       const raw = sheet.cells[k] || '';
       const v = raw && (isFormula(raw) || (styles[k] && styles[k].nf)) ? shown(r, c) : raw;
       let cls = raw ? cellCls(r, c, raw) : '';
+      if (raw && isMl(raw)) cls = `${cls} ml`.trim(); // con renglones (v0.0.33)
       let css; let span = '';
       if (M) {
         // Sin ancho ni alto propios: ocupa las columnas y filas que abarca
@@ -900,6 +918,7 @@ function paintCell(r, c) {
   const cls = cellCls(r, c, raw);
   td.classList.toggle('num', cls === 'num');
   td.classList.toggle('err', cls === 'err');
+  td.classList.toggle('ml', isMl(raw));
 }
 // Después de cambiar una celda: las fórmulas que dependen de ella cambian de resultado
 function repaintFormulas() {
@@ -1184,7 +1203,10 @@ function placeEditor() {
   cellEd.style.left = `${q.left - b.left - wrap.clientLeft + wrap.scrollLeft}px`;
   cellEd.style.top = `${q.top - b.top - wrap.clientTop + wrap.scrollTop}px`;
   cellEd.style.width = `${w}px`;
-  cellEd.style.height = `${Math.max(td.offsetHeight, Math.round(28 * Math.min(1, zg)))}px`;
+  const h0 = Math.max(td.offsetHeight, Math.round(28 * Math.min(1, zg)));
+  cellEd.dataset.h0 = String(h0);
+  cellEd.style.height = `${h0}px`;
+  fitCellEd();
   const st = sheet.styles[ref(sel.r, sel.c)];
   const ha = st && H_ALIGN[st.ha];
   cellEd.style.textAlign = ha === 'center' || ha === 'right' ? ha : td.classList.contains('num') && !cellEd.value ? 'right' : 'left';
@@ -1194,6 +1216,7 @@ function startEdit(initial, where = 'cell') {
   if (!editing) { editing = true; original = getCell(sel.r, sel.c); formula.value = original; }
   if (typeof initial === 'string') { formula.value = initial; liveUpdate(); }
   cellEd.value = formula.value;
+  setEnterHint();
   paintSelection();
   if (where === 'cell') {
     scrollToSel();
@@ -1204,7 +1227,39 @@ function startEdit(initial, where = 'cell') {
 }
 function liveUpdate() {
   const td = cellEl(sel.r, sel.c);
-  if (td) { td.textContent = formula.value; td.classList.toggle('num', isNum(formula.value)); td.classList.remove('err'); }
+  if (td) { td.textContent = formula.value; td.classList.toggle('num', isNum(formula.value)); td.classList.toggle('ml', isMl(formula.value)); td.classList.remove('err'); }
+}
+// ---------- Salto de línea dentro de la celda (v0.0.33) ----------
+// Celular o tablet (teclado de la pantalla): Enter = salto de línea (en una fórmula, Enter sigue confirmando).
+// PC (teclado físico): Enter confirma y baja; Alt+Enter = salto de línea, como Excel y Google Sheets.
+// La celda muestra los renglones siempre (como Google Sheets); al .xlsx va con «Ajustar texto» para que Excel también.
+const coarseMq = window.matchMedia ? window.matchMedia('(pointer: coarse)') : null;
+const touchKb = () => (coarseMq && coarseMq.media !== 'not all' ? coarseMq.matches : isTouch);
+const isMl = (v) => typeof v === 'string' && v.indexOf('\n') >= 0 && !isFormula(v);
+const nlPc = (e) => e.key === 'Enter' && e.altKey && !e.ctrlKey && !e.metaKey;
+const nlTouch = (e, el) => e.key === 'Enter' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && touchKb() && !isFormula(el.value);
+function insertNl(el) {
+  const v = el.value; const a = el.selectionStart ?? v.length; const z = el.selectionEnd ?? a;
+  el.value = `${v.slice(0, a)}\n${v.slice(z)}`;
+  try { el.setSelectionRange(a + 1, a + 1); } catch { /* nada */ }
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+// La tecla Enter del teclado de la pantalla dice «salto» o «listo» según lo que se escribe
+function setEnterHint() {
+  const h = touchKb() && !isFormula(formula.value) ? 'enter' : 'done';
+  if (cellEd.getAttribute('enterkeyhint') !== h) cellEd.setAttribute('enterkeyhint', h);
+  if (formula.getAttribute('enterkeyhint') !== h) formula.setAttribute('enterkeyhint', h);
+}
+// El cuadro de la celda crece con los renglones; la barra de fórmula muestra hasta 4 mientras se escribe en ella
+function fitCellEd() {
+  if (cellEd.hidden) return;
+  const h0 = +cellEd.dataset.h0 || 0;
+  cellEd.style.height = `${h0}px`;
+  if (cellEd.scrollHeight > cellEd.clientHeight + 1) cellEd.style.height = `${Math.min(cellEd.scrollHeight + (cellEd.offsetHeight - cellEd.clientHeight), Math.max(h0, wrap.clientHeight - 8))}px`;
+}
+function fitFormula() {
+  const n = document.activeElement === formula ? Math.min(4, formula.value.split('\n').length) : 1;
+  if (formula.rows !== n) formula.rows = n;
 }
 function hideEditor() { clearPoint(); if (!cellEd.hidden) { cellEd.hidden = true; cellEd.value = ''; } }
 function commit() {
@@ -1278,6 +1333,8 @@ window.addEventListener('touchstart', () => { isTouch = true; }, { passive: true
 
 // Teclas compartidas por la barra de fórmula y el cuadro de la celda
 function editKeys(e) {
+  if (nlPc(e)) { e.preventDefault(); insertNl(e.target); return; }
+  if (nlTouch(e, e.target)) return; // el salto lo pone el cuadro de texto (y el evento input lo copia)
   if (e.key === 'Enter') {
     e.preventDefault(); commit(); select(sel.r + 1, sel.c);
     if (isTouch) startEdit(undefined, e.target === formula ? 'formula' : 'cell'); else wrap.focus({ preventScroll: true });
@@ -1293,10 +1350,12 @@ formula.addEventListener('focus', () => {
   if (isRO()) { roNotice(); return; }
   if (!editing) { editing = true; original = getCell(sel.r, sel.c); formula.value = original; paintSelection(); }
 });
-formula.addEventListener('input', () => { if (!cellEd.hidden) cellEd.value = formula.value; liveUpdate(); });
+formula.addEventListener('input', () => { if (!cellEd.hidden) { cellEd.value = formula.value; fitCellEd(); } liveUpdate(); fitFormula(); setEnterHint(); });
+formula.addEventListener('focus', fitFormula);
+formula.addEventListener('blur', () => setTimeout(fitFormula, 0));
 formula.addEventListener('keydown', editKeys);
 formula.addEventListener('blur', editBlur);
-cellEd.addEventListener('input', () => { formula.value = cellEd.value; liveUpdate(); });
+cellEd.addEventListener('input', () => { formula.value = cellEd.value; liveUpdate(); fitCellEd(); setEnterHint(); });
 cellEd.addEventListener('keydown', editKeys);
 cellEd.addEventListener('blur', editBlur);
 
@@ -2633,13 +2692,19 @@ function renderFicha(focusCol, scrollOnly = false) {
       ctl = `<select id="ff${c}" data-k="${c}"${warn ? ' class="bad"' : ''}${ro ? ' disabled' : ''}><option value=""${v ? '' : ' selected'}></option>`
         + `${v && !has ? `<option value="${esc(v)}" selected>${esc(v)}</option>` : ''}`
         + tp.o.map((x) => `<option value="${esc(x)}"${x === v ? ' selected' : ''}>${esc(x)}</option>`).join('') + '</select>';
-    } else ctl = text();
+    } else if (fx) ctl = text();
+    else {
+      // Texto con renglones (v0.0.33): cuadro que crece; el primer salto después de <textarea> el navegador lo saca
+      ctl = `<textarea id="ff${c}" data-c="${c}" rows="1" autocomplete="off" enterkeyhint="${touchKb() ? 'enter' : c < n - 1 ? 'next' : 'done'}"`
+        + `${cls || warn ? ` class="${`${cls}${warn ? ' bad' : ''}`.trim()}"` : ''}${ro ? ' readonly' : ''}>\n${esc(v)}</textarea>`;
+    }
     h += `<div class="field"><span class="field-name${name ? '' : ' sin-nombre'}"><label class="fn" for="ff${c}">${esc(name || `Columna ${colName(c)}`)}</label>`
       + `${ft}<small>${colName(c)}${rec + 1}</small></span>${ctl}`
       + `<span class="f-warn" data-wc="${c}"${warn ? '' : ' hidden'}>${esc(warn)}</span>`
       + `${fx ? `<span class="f-fx" data-fxc="${c}">${esc(raw)}</span>` : ''}</div>`;
   }
   fields.innerHTML = h;
+  fields.querySelectorAll('textarea[data-c]').forEach(fitTa);
   let head = '';
   if (n === 0) head = ro ? '<p class="ficha-hint">La planilla está vacía.</p>' : `<p class="ficha-hint">La planilla está vacía. Agregá el primer campo con <b>+ Campo</b> (su nombre va a la fila ${H}).</p>`;
   else if (noNames) head = `<p class="ficha-hint">Los nombres de los campos son los de <b>${niv(H)}</b> de la tabla. Ponelos ahí (o con <b>+ Campo</b>).</p>`;
@@ -2663,9 +2728,16 @@ function updateFichaNav(mr = lastUsed().mr) {
   $('f-next').disabled = k >= total;
   $('f-del').disabled = k > total;
 }
+// Cuadro de texto de la Ficha: tan alto como sus renglones (v0.0.33)
+function fitTa(el) {
+  if (!el.offsetParent) return;
+  el.style.height = 'auto';
+  if (el.scrollHeight) el.style.height = `${el.scrollHeight + (el.offsetHeight - el.clientHeight)}px`;
+}
 fields.addEventListener('input', (e) => {
-  const inp = e.target.closest('input[data-c]');
+  const inp = e.target.closest('input[data-c], textarea[data-c]');
   if (!inp || isRO()) return;
+  if (inp.tagName === 'TEXTAREA') fitTa(inp);
   const c = +inp.dataset.c;
   if (rec >= sheet.rows) sheet.rows = rec + 1;
   setCell(rec, c, inp.value);
@@ -2723,8 +2795,12 @@ fields.addEventListener('click', (e) => {
 });
 fields.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter') return;
-  const inp = e.target.closest('input[data-c], input[data-k], select[data-k]');
+  const inp = e.target.closest('input[data-c], textarea[data-c], input[data-k], select[data-k]');
   if (!inp || inp.type === 'checkbox') return;
+  if (inp.tagName === 'TEXTAREA' && !inp.readOnly) {
+    if (nlPc(e)) { e.preventDefault(); insertNl(inp); return; }
+    if (nlTouch(e, inp)) return; // salto de línea (v0.0.33)
+  }
   e.preventDefault();
   const c = +(inp.dataset.c ?? inp.dataset.k);
   let next = null;
@@ -2765,7 +2841,7 @@ tool('f-del', async () => {
   const r = rec;
   const ok = await ask({ title: `¿Borrar el registro ${r - nivelesOf() + 1}?`, text: `Se borra la fila ${r + 1} de la tabla y las de abajo suben.`, ok: 'Borrar', danger: true });
   if (!ok) return;
-  withUndo(`Registro ${r - nivelesOf() + 1} borrado`, () => { shift('r', r, -1); });
+  structOp(`Registro ${r - nivelesOf() + 1} borrado`, 'r', r, -1);
 });
 tool('btn-add-field', async () => {
   if (isRO()) { roNotice(); return; }
@@ -3553,7 +3629,7 @@ function renderReport() {
       const err = isFormula(sheet.cells[k2]) && resultAt(r, c) instanceof FErr;
       const cls = `${i < nf ? `fija${i === 0 ? ' f0' : ''}` : ''}${nums.has(c) ? ' num' : ''}${err ? ' err' : ''}`.trim();
       const css = repCss(sty, claro);
-      h += `<td data-c="${c}"${i < nf ? ` data-fi="${i}"` : ''}${cls ? ` class="${cls}"` : ''}${css ? ` style="${css}"` : ''}><div${sty && sty.wr ? ' class="wr"' : ''}>${cellHtml(r, c)}</div></td>`;
+      h += `<td data-c="${c}"${i < nf ? ` data-fi="${i}"` : ''}${cls ? ` class="${cls}"` : ''}${css ? ` style="${css}"` : ''}><div${sty && sty.wr ? ' class="wr"' : isMl(sheet.cells[k2]) ? ' class="ml"' : ''}>${cellHtml(r, c)}</div></td>`;
     });
     return `${h}</tr>`;
   };
@@ -4947,6 +5023,10 @@ const gsHooks = {
   },
   status: (id) => { if (sheet && sheet.id === id) paintG(); },
 };
+// Insertar/borrar ya hecho en la planilla: cuando quedó guardada, la base de Google se corre igual y se manda (v0.0.33)
+function gStruct(id, op) {
+  flushNow().then(() => { if (gs) gs.structural(id, op); }, () => { if (gs) gs.holdOff(id); });
+}
 const gUrl = (g) => `https://docs.google.com/spreadsheets/d/${encodeURIComponent(g.id)}/edit${g.sid != null ? `#gid=${g.sid}` : ''}`;
 function gWatch() {
   if (sheet && sheet.g) {
@@ -5001,7 +5081,8 @@ async function openGoogleSheet() {
   let d;
   try { d = await G.fetchNew(picked.id, id); } catch (e) { gErr(e); return; }
   const now = Date.now();
-  const f = { id, name: d.name || picked.name || 'Hoja de Google', created: now, updated: now, rows: Math.max(d.rows, MIN_ROWS), cols: Math.max(d.cols, MIN_COLS), cells: d.cells, styles: {}, colW: {}, rowH: {}, view: 'tabla', g: d.g };
+  const f = { id, name: d.name || picked.name || 'Hoja de Google', created: now, updated: now, rows: Math.max(d.rows, MIN_ROWS), cols: Math.max(d.cols, MIN_COLS), cells: d.cells, styles: d.styles || {}, colW: d.colW || {}, rowH: d.rowH || {}, view: 'tabla', g: d.g };
+  if (d.merges && d.merges.length) f.merges = d.merges;
   await putFile(f, true); // no va a la nube propia
   hideFiles();
   await openFile(f);

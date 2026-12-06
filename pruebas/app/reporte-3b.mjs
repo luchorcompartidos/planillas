@@ -119,9 +119,9 @@ check('el tipo queda centrado entre el nombre y la referencia', tipoCentro <= 2,
 await page.tap('#f-prev'); await wait(150);
 check('no se puede ir al encabezado (anterior deshabilitado)', await page.$eval('#f-prev', (b) => b.disabled));
 // Escribir texto en un campo numérico: pasa a Mixto en el momento
-await page.$eval('#ficha-fields input[data-c="1"]', (i) => { i.value = 'diez'; i.dispatchEvent(new Event('input', { bubbles: true })); }); await wait(100);
+await page.$eval('#ficha-fields [data-c="1"]', (i) => { i.value = 'diez'; i.dispatchEvent(new Event('input', { bubbles: true })); }); await wait(100);
 check('el tipo cambia al escribir (Número → Mixto)', (await page.$eval('#ficha-fields [data-ft="1"]', (x) => x.textContent)) === 'Mixto');
-await page.$eval('#ficha-fields input[data-c="1"]', (i) => { i.value = '10'; i.dispatchEvent(new Event('input', { bubbles: true })); }); await wait(100);
+await page.$eval('#ficha-fields [data-c="1"]', (i) => { i.value = '10'; i.dispatchEvent(new Event('input', { bubbles: true })); }); await wait(100);
 await shot('3-ficha');
 await page.tap('.vb[data-v="reporte"]'); await wait(300);
 

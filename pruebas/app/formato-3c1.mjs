@@ -131,7 +131,7 @@ await page.keyboard.press('Enter'); await wait(100);
 check('Enter en Fecha pasa a la casilla de Pagado', await page.evaluate(() => document.activeElement && document.activeElement.id === 'ff3'));
 // Deshacer el tipo de lista
 await page.$eval('[data-ft="4"]', (b) => b.click()); await wait(200); await menuItem('Automático'); await wait(300);
-check('volver a Automático: campo de texto', (await page.$eval('#ff4', (x) => x.tagName)) === 'INPUT');
+check('volver a Automático: campo de texto', (await page.$eval('#ff4', (x) => x.tagName)) === 'TEXTAREA'); // campo de texto con renglones desde la v0.0.33
 await tapSel('#btn-undo');
 check('Deshacer: vuelve la lista', (await page.$eval('#ff4', (x) => x.tagName)) === 'SELECT');
 // Lo de la Ficha llegó a la Grilla

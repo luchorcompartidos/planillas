@@ -119,12 +119,12 @@ await W.page.$eval('#name-box', (x) => { x.value = ''; });
 await W.page.click('#name-box'); await W.page.keyboard.type('A3'); await W.page.keyboard.press('Enter'); await wait(150);
 await W.key('Alt+Digit2');
 const p0 = await W.txt('#f-pos');
-await W.page.click('#ficha-fields input'); await wait(100);
+await W.page.click('#ficha-fields [data-c]'); await wait(100);
 await W.key('PageUp'); const p1 = await W.txt('#f-pos');
 await W.key('PageDown'); const p2 = await W.txt('#f-pos');
 check('Ficha: AvPág / RePág cambian de registro', p0 !== p1 && p2 === p0, `${p0} → ${p1} → ${p2}`);
 // Ventana ancha
-const fw = await W.page.$eval('#ficha-fields input', (x) => x.getBoundingClientRect().width);
+const fw = await W.page.$eval('#ficha-fields [data-c]', (x) => x.getBoundingClientRect().width);
 check('Ficha centrada (no se estira a 1400 px)', fw <= 760 && fw > 600, `${Math.round(fw)} px`);
 await W.shot('3-ficha-ancha');
 await W.key('Alt+Digit3');

@@ -180,7 +180,7 @@ await A.page.focus('#grid-wrap'); await A.page.keyboard.type('x'); await wait(30
 check('A: escribir en la grilla no edita (aviso)', (await A.snack()).includes('Solo podés ver') && !(await A.file(id)).cells.C3, await A.snack());
 check('A: la barra de fórmula es de solo lectura', await A.page.$eval('#formula', (x) => x.readOnly));
 await A.tap('.vb[data-v="ficha"]');
-check('A: la Ficha es de solo lectura (sin + Nuevo)', await A.page.$$eval('#ficha-fields input', (is) => is.length > 0 && is.every((i) => i.readOnly)) && !(await A.visible('#f-new')));
+check('A: la Ficha es de solo lectura (sin + Nuevo)', await A.page.$$eval('#ficha-fields input, #ficha-fields textarea', (is) => is.length > 0 && is.every((i) => i.readOnly)) && !(await A.visible('#f-new')));
 await A.shot('4-solo-ver');
 // Las reglas también lo impiden: un envío directo de Ana se rechaza
 const directo = await A.page.evaluate(async (sid) => {
