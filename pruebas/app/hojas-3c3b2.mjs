@@ -188,6 +188,7 @@ await D.ajustes(true);
 check('D: llegan las 3 hojas en el orden de C', await D.waitFor(async () => { const x = (await D.files()).find((y) => y.id === idC); return !!x && (x.hojas || []).length === 2; }, 12000));
 await D.page.evaluate((id) => localStorage.setItem('planillas-ultimo', id), idC);
 await D.page.reload({ waitUntil: 'networkidle0' }); await wait(1000);
+await D.ajustes(true); // v0.0.34: «Varias hojas» es de cada planilla (se activa en la que llegó)
 check('D: orden', (await D.tabs()).replace(/[[\]]/g, '') === 'Hoja1 Hoja2 (2) Hoja2', await D.tabs());
 await D.tab('Hoja2 (2)'); await D.grid();
 check('D: la copia calcula con la Hoja1', (await D.td(0, 0)) === '8', await D.td(0, 0));

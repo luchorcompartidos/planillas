@@ -37,7 +37,9 @@ async function typeAt(refName, text) {
 }
 const center = (sel) => page.$eval(sel, (x) => { const b = x.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; });
 const touch = (type, p) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: p.x, y: p.y, id: 1 }] });
-async function tapCell(k) { const p = await center(td(k)); await touch('touchStart', p); await wait(60); await touch('touchEnd', p); await wait(150); }
+// v0.0.34: si está abierta la lista de funciones del asistente (tapa celdas), primero «×»
+const closeFx = async () => { await wait(60); if (await page.evaluate(() => { const b = document.querySelector('.fxa'); return !!b && !b.hidden && !b.classList.contains('hint'); })) { await page.tap('.fxa [data-x]'); await wait(120); } };
+async function tapCell(k) { await closeFx(); const p = await center(td(k)); await touch('touchStart', p); await wait(60); await touch('touchEnd', p); await wait(150); }
 async function holdDrag(from, toSel, hold = 350) {
   const a = await center(from); const b = await center(toSel);
   await touch('touchStart', a); await wait(hold);
@@ -58,6 +60,7 @@ for (const [k, v] of [['A1', 'N'], ['B1', 'Precio'], ['C1', 'Cant'], ['A2', '1']
 await setName('D2'); await page.tap('#formula'); await wait(100);
 await page.$eval('#formula', (x) => { x.value = ''; }); await page.keyboard.type('='); await wait(100);
 check('consejo la primera vez', /Tocá una celda/.test(await snackTxt()), await snackTxt());
+// v0.0.34: al escribir «=» aparece la lista de funciones (asistente); tapCell la cierra con «×» para tocar las celdas que tapa
 await tapCell('B2');
 check('tocar mete la celda', await fval() === '=B2', await fval());
 check('la edición sigue abierta', await page.evaluate(() => document.activeElement.id) === 'formula');

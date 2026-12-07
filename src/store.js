@@ -15,6 +15,10 @@ const LS_CHANGED = 'planillas-cambios'; // ids cambiados sin la nube cargada (nu
 
 let dbPromise = null;
 let hooks = null; // { put(file), del(id) } de nube.js
+// Tira de planillas (v0.0.34): main.js se entera de cada archivo guardado o borrado (también lo que baja de la nube)
+let watcher = null;
+export function setStoreWatch(fn) { watcher = typeof fn === 'function' ? fn : null; }
+const tell = (file, id) => { try { if (watcher) watcher(file, id); } catch { /* nada */ } };
 
 export function setStoreHooks(h) { hooks = h || null; }
 function markChanged(id) {
@@ -88,6 +92,7 @@ export async function putFile(file, fromCloud = false) {
   if (db) await tx(db, 'readwrite', (st) => st.put(file));
   else { const all = lsAll(); all[file.id] = file; lsWrite(all); }
   if (!fromCloud) { if (hooks) hooks.put(file); else markChanged(file.id); }
+  tell(file, file.id);
 }
 
 export async function deleteFile(id, fromCloud = false) {
@@ -95,6 +100,7 @@ export async function deleteFile(id, fromCloud = false) {
   if (db) await tx(db, 'readwrite', (st) => st.delete(id));
   else { const all = lsAll(); delete all[id]; lsWrite(all); }
   if (!fromCloud && hooks) hooks.del(id);
+  tell(null, id);
 }
 
 export function newId() {

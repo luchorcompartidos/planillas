@@ -22,6 +22,7 @@
       <button class="icon-btn cuenta" id="btn-cuenta" type="button" aria-label="Iniciar sesión (opcional)"></button>
       <button class="icon-btn more" id="btn-file-menu" type="button" aria-label="Exportar, importar y más">⋮</button>
     </header>
+    <nav class="filebar" id="filebar" aria-label="Planillas (tocar para abrir)" hidden></nav>
     <nav class="viewbar" id="viewbar" role="tablist" aria-label="Vista">
       <button class="vb" data-v="reporte" role="tab" type="button" aria-label="Vista Reporte (tabla presentable)">Reporte</button>
       <button class="vb" data-v="ficha" role="tab" type="button" aria-label="Vista Ficha (un registro por pantalla)">Ficha</button>
@@ -52,6 +53,7 @@
       <button class="fx" id="btn-fx" type="button" aria-label="Insertar una función (lista de fórmulas)">fx</button>
       <textarea id="formula" class="formula" rows="1" wrap="off" aria-label="Contenido de la celda" autocomplete="off" spellcheck="false" enterkeyhint="done" placeholder="Tocá una celda y escribí acá"></textarea>
     </div>
+    <div class="fmtbar" id="fmtbar" role="toolbar" aria-label="Formato rápido" hidden></div>
     <main class="grid-wrap" id="grid-wrap" tabindex="0" aria-label="Planilla">
       <table class="grid" id="grid"></table>
       <div id="fill-h" class="fill-h" hidden aria-hidden="true" title="Arrastrar para rellenar"></div>

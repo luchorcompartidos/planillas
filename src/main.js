@@ -50,9 +50,10 @@ import {
 import { colName, parseRef, ref, isNum, parseRange, rangeName, dateSerial } from './refs.js';
 import {
   makeBook, isFormula, displayValue, valueText, shiftRefs, offsetRefs, FUNCS, FErr, autoNf, dateLook, moveRefs, scopeFor, renameSheetRefs, dropSheetRefs,
+  quoteSheet, transposeRefs,
 } from './formulas.js';
 import { fillLine } from './relleno.js';
-import { formatRaw, formatNumber } from './formato.js';
+import { formatRaw, formatNumber, isDateNf } from './formato.js';
 import { takeBase, diff as histDiff, advance as histAdvance, apply as histApply, autoLabel, makeHistory } from './historial.js';
 import { initPwa, canOfferInstall, installApp } from './pwa.js';
 import { initCuenta, cuentaUser, nubeInfo, nubeAdopt, nubeIsAccount, nubeMod, openAccount } from './cuenta-ui.js';
@@ -62,7 +63,7 @@ import {
   applyBook, applyCells,
 } from './hojas.js';
 import {
-  listFiles, getFile, putFile, deleteFile, newId, savePending, clearPending, recoverPending, storageKind,
+  listFiles, getFile, putFile, deleteFile, newId, savePending, clearPending, recoverPending, storageKind, setStoreWatch,
 } from './store.js';
 
 const OLD_DRAFT_KEY = 'planillas-borrador-v1'; // borrador único de la v0.0.1/v0.0.2
@@ -1125,6 +1126,7 @@ function paintSelection() {
   if (document.activeElement !== nameBox) nameBox.value = isRange() ? rectName(R) : ref(sel.r, sel.c);
   if (!editing) formula.value = getCell(sel.r, sel.c);
   placeFill();
+  paintFmtBar(); // cómo está la celda activa (v0.0.34)
 }
 
 // Lleva una celda (por defecto la activa) a la vista, sin que la tapen los encabezados fijos
@@ -1228,6 +1230,7 @@ function startEdit(initial, where = 'cell') {
 function liveUpdate() {
   const td = cellEl(sel.r, sel.c);
   if (td) { td.textContent = formula.value; td.classList.toggle('num', isNum(formula.value)); td.classList.toggle('ml', isMl(formula.value)); td.classList.remove('err'); }
+  acSoon(); // asistente de fórmulas (v0.0.34)
 }
 // ---------- Salto de línea dentro de la celda (v0.0.33) ----------
 // Celular o tablet (teclado de la pantalla): Enter = salto de línea (en una fórmula, Enter sigue confirmando).
@@ -1261,19 +1264,22 @@ function fitFormula() {
   const n = document.activeElement === formula ? Math.min(4, formula.value.split('\n').length) : 1;
   if (formula.rows !== n) formula.rows = n;
 }
-function hideEditor() { clearPoint(); if (!cellEd.hidden) { cellEd.hidden = true; cellEd.value = ''; } }
+function hideEditor() { clearPoint(); acHide(); if (!cellEd.hidden) { cellEd.hidden = true; cellEd.value = ''; } }
 function commit() {
   if (!editing) return;
   editing = false;
   hideEditor();
+  // Renglones vacíos al final (Enter del celular antes de tocar otra celda, v0.0.34): no quedan en la celda, así un
+  // número sigue siendo número y las fórmulas que lo usan lo calculan bien
+  const typed = isFormula(formula.value) ? formula.value : formula.value.replace(/\n+$/, '');
   // Sin cambios no se guarda (no cambia la fecha ni cuenta como cambio para la nube, v0.0.10)
-  const changed = formula.value !== original || formula.value !== getCell(sel.r, sel.c);
-  if (changed) { histRecord(); setCell(sel.r, sel.c, formula.value); histRecord(); } // cada celda, un paso
+  const changed = typed !== original || typed !== getCell(sel.r, sel.c);
+  if (changed) { histRecord(); setCell(sel.r, sel.c, typed); histRecord(); } // cada celda, un paso
   paintCell(sel.r, sel.c);
-  if (changed) repaintFormulas();
+  if (changed) repaintFormulas(); // las fórmulas que dependen de la celda (de la hoja que se ve) muestran el resultado nuevo
   paintSelection();
   // Fórmula con error: el aviso dice qué pasa (v0.0.18)
-  if (changed && isFormula(formula.value)) {
+  if (changed && isFormula(typed)) {
     const v = resultAt(sel.r, sel.c);
     if (v instanceof FErr) snack(`${v.code} ${v.msg || 'en la fórmula'}`);
   }
@@ -1293,6 +1299,7 @@ grid.addEventListener('click', (e) => {
   const td = e.target.closest('td[data-r]');
   if (td) {
     const r = +td.dataset.r; const c = +td.dataset.c;
+    if (brush && !e.shiftKey) { select(r, c, { scroll: false }); brushApply(); return; } // Copiar formato (v0.0.34)
     if (e.shiftKey) { select(r, c, { scroll: false, extend: true }); return; }
     const same = r === sel.r && c === sel.c && !editing && !isRange();
     select(r, c, { scroll: false });
@@ -1318,6 +1325,7 @@ grid.addEventListener('contextmenu', (e) => {
   if (!cell) return;
   e.preventDefault();
   if (pt || drag || rz || e.target.closest('.rz')) return; // arrastrando (o armando una fórmula): no hay menú
+  if (brush) return; // Copiar formato en curso (v0.0.34): mantener apretado elige el rango de destino
   if (cell.classList.contains('corner') || cell.classList.contains('vsc')) return;
   menuAt = Date.now();
   const isTh = cell.tagName === 'TH';
@@ -1333,6 +1341,7 @@ window.addEventListener('touchstart', () => { isTouch = true; }, { passive: true
 
 // Teclas compartidas por la barra de fórmula y el cuadro de la celda
 function editKeys(e) {
+  if (acKey(e)) return; // lista del asistente de fórmulas abierta (v0.0.34)
   if (nlPc(e)) { e.preventDefault(); insertNl(e.target); return; }
   if (nlTouch(e, e.target)) return; // el salto lo pone el cuadro de texto (y el evento input lo copia)
   if (e.key === 'Enter') {
@@ -1433,6 +1442,8 @@ nameBox.addEventListener('blur', () => { nameBox.value = isRange() ? rectName() 
 // Ctrl+A para elegir todo; escribir reemplaza. Copiar/cortar/pegar: eventos copy/cut/paste (más abajo).
 wrap.addEventListener('keydown', (e) => {
   if (editing || e.target !== wrap) return;
+  if (brush && e.key === 'Escape') { e.preventDefault(); brushStop(true); return; }
+  if (brush && e.key === 'Enter' && !e.altKey && !e.ctrlKey && !e.metaKey) { e.preventDefault(); brushApply(); return; }
   if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'a') { e.preventDefault(); selectAll(); return; }
   // Ctrl+Mayús+L / E / R: alinear a la izquierda, al centro o a la derecha (como Google Sheets; v0.0.15)
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey) {
@@ -1467,6 +1478,7 @@ function clearCell() {
     setCell(sel.r, sel.c, '');
     histRecord(`Borrado ${ref(sel.r, sel.c)}`);
     paintCell(sel.r, sel.c);
+    repaintFormulas(); // v0.0.34: lo que dependía de la celda borrada se recalcula ya (antes quedaba el resultado viejo)
     paintSelection();
     return;
   }
@@ -1489,6 +1501,8 @@ const addColEnd = () => { commit(); histRecord(); sheet.cols++; save(); histReco
 tool('btn-copy', () => copySel(false));
 tool('btn-cut', () => copySel(true));
 tool('btn-paste', () => pasteSel());
+// Mantener apretado «Pegar» (o clic derecho): pegado especial (v0.0.34)
+$('btn-paste').addEventListener('contextmenu', (e) => { e.preventDefault(); pasteMenu(); });
 tool('btn-clear', clearCell);
 tool('btn-more', () => openCellMenu('celda'));
 tool('btn-undo', undo);
@@ -1551,6 +1565,8 @@ function openCellMenu(focus) {
     { label: `Copiar ${rectName(R)}`, fn: () => copySel(false) },
     { label: `Cortar ${rectName(R)}`, fn: () => copySel(true) },
     { label: `Pegar en ${multi ? rectName(R) : ref(r, c)}`, fn: () => pasteSel() },
+    { label: 'Pegado especial… (valores, formato, transponer…)', fn: pasteMenu },
+    { label: `Copiar formato de ${rectName(R)} (después tocá dónde va)`, fn: brushStart },
     { label: `Rellenar hacia abajo${hasKeyboard() ? ' (Ctrl+D)' : ''}`, fn: fillDown, disabled: R.r2 === R.r1 && R.r1 === 0 },
     { label: `Rellenar a la derecha${hasKeyboard() ? ' (Ctrl+R)' : ''}`, fn: fillRight, disabled: R.c2 === R.c1 && R.c1 === 0 },
     { label: `Borrar contenido de ${rectName(R)}`, fn: clearCell, disabled: !multi && !getCell(r, c) },
@@ -1756,6 +1772,7 @@ function dragEnd() {
   if (was) ignoreClick = Date.now() + 150;
   drag = null;
   if (was) placeFill(); // vuelve el cuadradito (escondido mientras se elegía el rango)
+  if (was && brush) brushApply(); // Copiar formato sobre el rango elegido arrastrando (v0.0.34)
 }
 wrap.addEventListener('touchstart', (e) => {
   dragEnd();
@@ -1878,15 +1895,31 @@ function usedRect(R) {
 function grab(cut) {
   commit();
   const R = usedRect(rect());
-  const vals = []; const sty = []; const seen = [];
+  const vals = []; const sty = []; const seen = []; const res = [];
   for (let r = R.r1; r <= R.r2; r++) {
-    const vr = []; const sr = []; const wr = [];
-    for (let c = R.c1; c <= R.c2; c++) { vr.push(getCell(r, c)); wr.push(shown(r, c)); const st = sheet.styles[ref(r, c)]; sr.push(st ? JSON.parse(JSON.stringify(st)) : null); }
-    vals.push(vr); sty.push(sr); seen.push(wr);
+    const vr = []; const sr = []; const wr = []; const rr = [];
+    for (let c = R.c1; c <= R.c2; c++) { vr.push(getCell(r, c)); wr.push(shown(r, c)); rr.push(pasteVal(r, c)); const st = sheet.styles[ref(r, c)]; sr.push(st ? JSON.parse(JSON.stringify(st)) : null); }
+    vals.push(vr); sty.push(sr); seen.push(wr); res.push(rr);
   }
+  const colW = [];
+  for (let c = R.c1; c <= R.c2; c++) colW.push(sheet.colW[c] != null ? sheet.colW[c] : null);
   // Al portapapeles va lo que se ve (resultados, como Excel); dentro de la app, las fórmulas (from: para correr sus referencias)
-  clip = { text: toTsv(seen), vals, sty, cut: cut ? { id: hkey(), ...R } : null, from: { r: R.r1, c: R.c1 } };
+  // v0.0.34 (pegado especial): res = los valores (resultado de las fórmulas, sin formato), colW = anchos, src = de dónde
+  clip = { text: toTsv(seen), vals, sty, res, colW, cut: cut ? { id: hkey(), ...R } : null, from: { r: R.r1, c: R.c1 }, src: { fid: sheet.id, hk: hkey(), hoja: hojaName() } };
   return R;
+}
+// Valor de una celda para «Sólo valores» (v0.0.34): lo escrito o el resultado de la fórmula, con coma decimal (como se
+// escribe en la app); una fecha calculada (=HOY()+30) queda como fecha escrita, para que siga viéndose como fecha
+function pasteVal(r, c) {
+  const raw = getCell(r, c);
+  if (!isFormula(raw)) return raw;
+  const v = resultAt(r, c);
+  if (typeof v === 'number') {
+    const st = sheet.styles[ref(r, c)];
+    if (!(st && st.nf) && isDateNf(autoNf(raw, dLook) || '')) return shown(r, c);
+    return String(Number(v.toPrecision(15))).replace('.', ',');
+  }
+  return valueText(v);
 }
 async function copySel(cut, ev) {
   if (cut && isRO()) cut = false; // solo puede ver: cortar copia
@@ -1895,9 +1928,41 @@ async function copySel(cut, ev) {
   const what = `${n === 1 ? ref(R.r1, R.c1) : `${rectName(R)} (${n} celdas)`}`;
   let ok = true;
   if (ev) ev.clipboardData.setData('text/plain', clip.text); else ok = await clipboardWrite(clip.text);
-  snack(`${cut ? 'Cortado' : 'Copiado'} ${what}${ok ? '' : ' (solo dentro de la app)'}. Elegí dónde y tocá Pegar.`);
+  snack(`${cut ? 'Cortado' : 'Copiado'} ${what}${ok ? '' : ' (solo dentro de la app)'}. Elegí dónde y tocá Pegar${cut ? '' : ' (mantenelo apretado: pegado especial)'}.`);
 }
-async function pasteSel(textFromEvent) {
+// ---------- Pegado especial (v0.0.34) ----------
+// Desde lo copiado en la app: solo valores, valores y formato, solo fórmulas, solo formato, todo menos bordes, anchos de
+// columna, transponer, saltar celdas vacías y pegar vínculo (=A1 a lo copiado, también de otra hoja de la planilla).
+// Lo de afuera de la app (texto) solo se pega entero, como valores o transpuesto. Después de Cortar, el pegado especial
+// copia (no mueve), como en Excel. Menú: Más… → Pegado especial…, mantener apretado «Pegar» o Ctrl+Mayús+V (valores).
+const PASTE_TXT = {
+  all: 'Pegar (todo)', valores: 'Sólo valores', valfmt: 'Valores y formato', formulas: 'Sólo fórmulas', formato: 'Sólo formato',
+  sinbordes: 'Todo menos bordes', anchos: 'Sólo anchos de columna', transponer: 'Transponer', vacias: 'Saltar celdas vacías', vinculo: 'Pegar vínculo',
+};
+const PASTE_D = {
+  valores: 'resultados, sin fórmulas ni formato', valfmt: 'resultados con su formato', formulas: 'sin el formato', formato: 'como «Copiar formato»',
+  sinbordes: 'sin tocar los bordes de acá', anchos: 'solo el ancho de las columnas', transponer: 'filas ↔ columnas',
+  vacias: 'lo vacío no borra lo de acá', vinculo: 'fórmulas =A1 a lo copiado',
+};
+const PASTE_ANY = ['all', 'valores', 'transponer']; // también con texto de afuera de la app
+function pasteMenu() {
+  commit();
+  if (isRO()) { roNotice(); return; }
+  const app = !!clip;
+  const it = (m) => ({ label: `${PASTE_TXT[m]}${PASTE_D[m] ? ` (${PASTE_D[m]})` : ''}`, fn: () => pasteSel(null, m), disabled: !app && !PASTE_ANY.includes(m) });
+  showMenu(`Pegado especial en ${rectName()}${app ? '' : ' (de afuera de la app)'}`, [
+    it('all'), '-', it('valores'), it('valfmt'), it('formulas'), it('formato'), it('sinbordes'), '-', it('transponer'), it('vacias'), it('anchos'), it('vinculo'),
+  ]);
+}
+// Matriz con filas y columnas cambiadas (las filas cortas se completan con vacío / null)
+function transpose(m, fill) {
+  if (!m) return m;
+  const w = Math.max(0, ...m.map((x) => x.length));
+  const out = [];
+  for (let j = 0; j < w; j++) out.push(m.map((row) => (row[j] === undefined ? fill : row[j])));
+  return out;
+}
+async function pasteSel(textFromEvent, mode = 'all') {
   commit();
   if (isRO()) { roNotice(); return; }
   let text = textFromEvent;
@@ -1906,18 +1971,39 @@ async function pasteSel(textFromEvent) {
   if (clip && (text == null || text === '' || sameText(text, clip.text))) src = clip; // de la app: con formato
   else if (text) src = { vals: parseTsv(text), sty: null, cut: null };
   else { snack(text === '' ? 'El portapapeles está vacío' : 'No se pudo leer el portapapeles (en la PC probá con Ctrl+V)'); return; }
-  const h = src.vals.length; const w = Math.max(...src.vals.map((x) => x.length));
+  const fromApp = src === clip;
+  if (!fromApp && !PASTE_ANY.includes(mode)) { snack(`«${PASTE_TXT[mode]}» es para lo copiado dentro de Planillas (lo de afuera se pega entero, como valores o transpuesto)`); return; }
+  if (mode === 'vinculo' && src.src.fid !== sheet.id) { snack('Pegar vínculo: solo con lo copiado en esta misma planilla (puede ser de otra hoja)'); return; }
+  const tr = mode === 'transponer';
+  const vals = tr ? transpose(src.vals, '') : src.vals;
+  const sty = src.sty ? (tr ? transpose(src.sty, null) : src.sty) : null;
+  const res = src.res ? (tr ? transpose(src.res, '') : src.res) : vals;
+  const at = (m, i, j, d) => { const x = (m[i] || [])[j]; return x === undefined ? d : x; };
+  const h = vals.length; const w = Math.max(...vals.map((x) => x.length));
   const R = rect();
   const selH = R.r2 - R.r1 + 1; const selW = R.c2 - R.c1 + 1;
   // Si el rango elegido es múltiplo de lo copiado (por ejemplo, un valor sobre varias celdas), se repite
-  const cutFrom = src.cut;
-  const tile = !cutFrom && isRange() && selH % h === 0 && selW % w === 0; // lo cortado se pega una vez (sin repetir)
+  const cutFrom = mode === 'all' ? src.cut : null; // el pegado especial de algo cortado copia (no mueve), como Excel
+  const tile = !cutFrom && !tr && isRange() && selH % h === 0 && selW % w === 0; // lo cortado se pega una vez (sin repetir)
   const H = tile ? selH : h; const W = tile ? selW : w;
   if (R.r1 + H > 10000 || R.c1 + W > 702) { snack('No entra: se pasa del tamaño permitido'); return; }
   const dest = { r1: R.r1, c1: R.c1, r2: R.r1 + H - 1, c2: R.c1 + W - 1 };
+  if (mode === 'anchos') {
+    const cw = src.colW || [];
+    withUndo(`Anchos de columna pegados en ${W > 1 ? `${colName(dest.c1)}:${colName(dest.c2)}` : colName(dest.c1)}`, () => {
+      for (let j = 0; j < W; j++) { const x = cw[j % w]; if (x == null) delete sheet.colW[R.c1 + j]; else sheet.colW[R.c1 + j] = x; }
+      sheet.cols = Math.max(sheet.cols, dest.c2 + 1);
+    });
+    return;
+  }
+  // Pegar vínculo: «=A1» (o «=Hoja1!A1» desde otra hoja) a cada celda de lo copiado
+  const linkPre = mode === 'vinculo' && src.src.hk !== hkey() ? `${quoteSheet(src.src.hoja, 'es')}!` : '';
+  const withVal = mode !== 'formato';
+  const withFmt = ['all', 'valfmt', 'formato', 'sinbordes', 'transponer', 'vacias'].includes(mode) && !!sty;
   // Mover dentro de la misma planilla (v0.0.23): las fórmulas que apuntan a lo movido lo siguen (como Excel)
   const mv = cutFrom && cutFrom.id === hkey() ? { src: cutFrom, dr: dest.r1 - cutFrom.r1, dc: dest.c1 - cutFrom.c1 } : null;
-  withUndo(`Pegado en ${rectName(dest)}${cutFrom && cutFrom.id !== hkey() ? ` (de otra ${cutFrom.id.split('#')[0] === sheet.id ? 'hoja' : 'planilla'}: el original queda)` : ''}`, () => {
+  const label = mode === 'all' ? `Pegado en ${rectName(dest)}` : `${PASTE_TXT[mode]}: pegado en ${rectName(dest)}`;
+  withUndo(`${label}${cutFrom && cutFrom.id !== hkey() ? ` (de otra ${cutFrom.id.split('#')[0] === sheet.id ? 'hoja' : 'planilla'}: el original queda)` : ''}`, () => {
     if (mv) {
       for (const [k, v] of Object.entries(sheet.cells)) {
         if (!isFormula(v)) continue;
@@ -1932,12 +2018,29 @@ async function pasteSel(textFromEvent) {
     for (let i = 0; i < H; i++) {
       for (let j = 0; j < W; j++) {
         const k = ref(R.r1 + i, R.c1 + j);
-        let v = (src.vals[i % h] || [])[j % w] ?? '';
-        // Fórmula copiada en la app: las referencias relativas se corren como Excel (cortar = mover: quedan igual)
-        if (isFormula(v) && src.from && !cutFrom) v = offsetRefs(v, R.r1 + i - (src.from.r + (i % h)), R.c1 + j - (src.from.c + (j % w)));
-        else if (isFormula(v) && mv) v = moveRefs(v, cutFrom, mv.dr, mv.dc, scopeFor(hojaName())); // lo movido: sus referencias a lo movido también
-        if (v === '') delete sheet.cells[k]; else sheet.cells[k] = v;
-        if (src.sty) { const st = (src.sty[i % h] || [])[j % w]; if (st) sheet.styles[k] = JSON.parse(JSON.stringify(st)); else delete sheet.styles[k]; }
+        const si = i % h; const sj = j % w;
+        const sr = tr ? sj : si; const sc = tr ? si : sj; // lugar dentro de lo copiado (transponer: cambiados)
+        const raw = at(vals, si, sj, '');
+        const st = sty ? at(sty, si, sj, null) : null;
+        if (mode === 'vacias' && raw === '') continue; // lo vacío de lo copiado no toca lo de acá
+        if (withVal) {
+          let v;
+          if (mode === 'valores' || mode === 'valfmt') v = at(res, si, sj, '');
+          else if (mode === 'vinculo') v = `=${linkPre}${ref(src.from.r + sr, src.from.c + sc)}`;
+          else {
+            v = raw;
+            // Fórmula copiada en la app: las referencias relativas se corren como Excel (cortar = mover: quedan igual)
+            if (isFormula(v) && src.from && tr) v = transposeRefs(v, { r: src.from.r + sr, c: src.from.c + sc }, { r: R.r1 + i, c: R.c1 + j });
+            else if (isFormula(v) && src.from && !cutFrom) v = offsetRefs(v, R.r1 + i - (src.from.r + sr), R.c1 + j - (src.from.c + sc));
+            else if (isFormula(v) && mv) v = moveRefs(v, cutFrom, mv.dr, mv.dc, scopeFor(hojaName())); // lo movido: sus referencias a lo movido también
+          }
+          if (v === '') delete sheet.cells[k]; else sheet.cells[k] = v;
+        }
+        if (withFmt) {
+          const x = st ? JSON.parse(JSON.stringify(st)) : {};
+          if (mode === 'sinbordes') { delete x.bd; const keep = sheet.styles[k] && sheet.styles[k].bd; if (keep) x.bd = keep; }
+          if (Object.keys(x).length) sheet.styles[k] = x; else delete sheet.styles[k];
+        }
       }
     }
     // Lo que cae en una celda tapada por una combinada no se vería: no se guarda (v0.0.25)
@@ -2876,6 +2979,8 @@ function applyView() {
   ficha.hidden = !f; $('ficha-bar').hidden = !f;
   wrap.hidden = !t; $('formula-bar').hidden = !t; $('grid-bar').hidden = !t;
   reporte.hidden = !p;
+  applyFmtBar(); // v0.0.34
+  if (!t) brushStop(false);
   paintZoom();
   document.querySelectorAll('#viewbar .vb').forEach((b) => {
     const on = b.dataset.v === view;
@@ -4090,7 +4195,9 @@ async function openFile(f) {
   if (sheet && f.id !== sheet.id) await flushNow();
   sheet = normalize(f);
   try { localStorage.setItem(LAST_KEY, f.id); } catch { /* nada */ }
+  brushStop(false);
   enterSheet();
+  paintFileBar(true); // tira de planillas (v0.0.34)
   gWatch();
 }
 // Lo que se hace al abrir una planilla o al pasar a otra hoja de la misma (v0.0.27)
@@ -4116,11 +4223,21 @@ function enterSheet() {
 // dispositivo (planillas-hoja = { [id]: hoja }), como la vista.
 // v0.0.28 (3c-3b-2): Duplicar y Mover en el menú de la pestaña; renombrar y borrar cambian las fórmulas que usan la
 // hoja (=Hoja2!A1, ver formulas.js: makeBook); el .xlsx lleva todas las hojas y al importar uno de varias se pregunta.
+// v0.0.34: la opción es de cada planilla (planillas-varias-hojas-arch = { [id]: 1 | 0 }, de cada dispositivo). Una planilla
+// sin elección propia sigue la opción general de antes (planillas-varias-hojas), así nada cambia al actualizar.
 const MULTI_KEY = 'planillas-varias-hojas';
+const MULTI_ARCH_KEY = 'planillas-varias-hojas-arch';
 const HOJA_KEY = 'planillas-hoja';
-const multiOn = () => { try { return localStorage.getItem(MULTI_KEY) === '1'; } catch { return false; } };
+const multiDef = () => { try { return localStorage.getItem(MULTI_KEY) === '1'; } catch { return false; } };
+function multiArch() { try { return JSON.parse(localStorage.getItem(MULTI_ARCH_KEY)) || {}; } catch { return {}; } }
+const multiOn = (id = sheet && sheet.id) => { const m = id ? multiArch()[id] : null; return m === 1 || m === 0 ? m === 1 : multiDef(); };
+function setMultiFor(id, on) {
+  if (!id) return;
+  const m = multiArch(); m[id] = on ? 1 : 0;
+  try { localStorage.setItem(MULTI_ARCH_KEY, JSON.stringify(m)); } catch { /* nada */ }
+}
 function hojaPrefs() { try { return JSON.parse(localStorage.getItem(HOJA_KEY)) || {}; } catch { return {}; } }
-const wantHoja = (id) => (multiOn() ? hojaPrefs()[id] || null : null);
+const wantHoja = (id) => (multiOn(id) ? hojaPrefs()[id] || null : null);
 function setHojaPref() {
   if (!sheet || !multiOn()) return;
   const all = hojaPrefs();
@@ -4323,16 +4440,23 @@ function hojaMenu(id) {
     { label: 'Agregar una hoja', fn: addHoja },
   ]);
 }
+function toggleMultiOf(f) {
+  const on = !multiOn(f.id);
+  if (sheet && f.id === sheet.id) setMulti(on);
+  else { setMultiFor(f.id, on); snack(`Varias hojas en «${f.name}»: ${on ? 'activado' : 'desactivado'}`); }
+  if (filesOpen()) renderFiles();
+}
 function setMulti(on) {
-  try { localStorage.setItem(MULTI_KEY, on ? '1' : '0'); } catch { /* nada */ }
-  if (sheet) {
+  if (!sheet) return;
+  setMultiFor(sheet.id, on);
+  {
     const list = hojasOf(sheet);
     const want = on ? hojaPrefs()[sheet.id] : null;
     const to = want && list.some((h) => h.id === want) ? want : list[0].id;
     if (to !== sheet.ha) goHoja(to); else paintHojas(true);
   }
   const n = sheet ? countHojas(sheet.hojas ? toStored(sheet) : sheet) : 0;
-  snack(on ? 'Varias hojas: activado (pestañas abajo; «+» agrega una hoja)' : `Varias hojas: desactivado${n > 1 ? ' (no se borró ninguna hoja: se ve la primera)' : ''}`);
+  snack(on ? `Varias hojas en «${sheet.name}»: activado (pestañas abajo; «+» agrega una hoja)` : `Varias hojas en «${sheet.name}»: desactivado${n > 1 ? ' (no se borró ninguna hoja: se ve la primera)' : ''}`);
 }
 if (hojaBar) {
   let lp = 0; let lpDone = false;
@@ -4361,12 +4485,6 @@ if (hojaBar) {
   hojaBar.addEventListener('touchmove', stopLp, { passive: true });
   hojaBar.addEventListener('touchend', stopLp, { passive: true });
   hojaBar.addEventListener('touchcancel', stopLp, { passive: true });
-}
-function showAjustes() {
-  openDialog('Configuración', `<label class="aj-row"><input type="checkbox" id="aj-hojas"${multiOn() ? ' checked' : ''}><span><b>Varias hojas por archivo</b><br>`
-    + '<small>Pestañas abajo para tener varias hojas en una misma planilla, como en Excel. Desactivarla no borra ninguna hoja: '
-    + 'las planillas que ya tienen varias muestran la primera, con un aviso. Se elige en cada dispositivo.</small></span></label>');
-  $('aj-hojas').addEventListener('change', (e) => setMulti(e.target.checked));
 }
 
 async function showFiles() {
@@ -4459,6 +4577,8 @@ function fileMenu(f) {
     ...(role === 'view' ? [] : [{ label: 'Renombrar', fn: () => renameFile(f) }]),
     { label: role && role !== 'owner' ? 'Duplicar (copia tuya)' : 'Duplicar', fn: () => duplicateFile(f) },
     ...(nubeInfo() && !nubeIsAccount(f.id) ? [{ label: 'Subir a mi cuenta', fn: () => uploadFile(f) }] : []),
+    // Varias hojas de cada planilla (v0.0.34)
+    { label: multiOn(f.id) ? 'Varias hojas: desactivar en esta planilla' : 'Varias hojas: activar en esta planilla', fn: () => toggleMultiOf(f) },
     '-',
     ...EXPORTS.map((x) => ({ label: x.label, fn: () => exportFile(f, x.kind) })),
     '-',
@@ -4568,10 +4688,10 @@ async function importFiles(list) {
   const used = (await listFiles()).map((x) => x.name);
   // Un .xlsx con varias hojas (v0.0.28): con «Varias hojas» activada, todas en un archivo; si no, se pregunta
   const choose = async (n, names) => {
-    if (multiOn() || activated) return 'book';
+    if (multiDef() || activated) return 'book';
     clearTimeout(busy); hideSnack();
     const r = await chooseBook(n, names);
-    if (r === 'book') { activated = true; try { localStorage.setItem(MULTI_KEY, '1'); } catch { /* nada */ } }
+    if (r === 'book') activated = true; // v0.0.34: se activa en la planilla importada (no en todas)
     return r;
   };
   for (const fl of list) {
@@ -4599,6 +4719,7 @@ async function importFiles(list) {
             return e;
           });
         }
+        if (activated && f.hojas && f.hojas.length) setMultiFor(f.id, true);
         await addFile(f);
         created.push(f);
         big = Math.max(big, f.rows * f.cols);
@@ -4617,7 +4738,7 @@ async function importFiles(list) {
   }
   if (!created.length && !errors.length) return; // canceló la pregunta de las hojas
   let html = '';
-  if (activated) html += '<p>Se activó <b>Varias hojas por archivo</b> (⋮ → Configuración…): las hojas están en las pestañas de abajo.</p>';
+  if (activated) html += '<p>Se activó <b>Varias hojas</b> en lo importado (⋮ → Configuración…, de cada planilla): las hojas están en las pestañas de abajo.</p>';
   if (created.length === 1) html += `<p>Se importó <b>${esc(created[0].name)}</b>${hojasTxt(created[0])}.</p>`;
   else if (created.length) html += `<p>Se importaron ${created.length} planillas:</p><ul>${created.map((f) => `<li>${esc(f.name)}${hojasTxt(f)}</li>`).join('')}</ul>`;
   for (const n of notes) {
@@ -4674,10 +4795,12 @@ const KEYS = [
     ['Supr', 'Borrar el contenido'],
     ['Ctrl+A', 'Elegir todo'],
     ['Ctrl+C · X · V', 'Copiar · Cortar · Pegar (también con Excel)'],
+    ['Ctrl+Mayús+V', 'Pegar solo los valores (clic derecho en Pegar: pegado especial)'],
     ['Ctrl+B · I · U', 'Negrita · Cursiva · Subrayado'],
     ['Ctrl+D · Ctrl+R', 'Rellenar hacia abajo · a la derecha'],
     ['Ctrl+M', 'Combinar las celdas elegidas (o separarlas)'],
     ['Escribiendo «=…»: clic en una celda', 'Meterla en la fórmula (arrastrar: un rango)'],
+    ['Escribiendo «=…»: Tab · ↑ ↓ y Enter · Esc', 'Usar la función de la lista (la primera · la elegida) · cerrar la lista'],
     ['Ctrl+Mayús+L · E · R', 'Alinear a la izquierda · centro · derecha'],
     ['Tecla de menú · clic derecho', 'Menú de la celda'],
   ]],
@@ -4711,6 +4834,8 @@ document.addEventListener('keydown', (e) => {
   }
   if (mod && !e.shiftKey && k === 'o') { e.preventDefault(); pickImport(); return; }
   if (filesOpen()) return;
+  // Ctrl+Mayús+V: pegar solo los valores (v0.0.34, como Google Sheets)
+  if (mod && e.shiftKey && k === 'v' && gridHasFocus()) { e.preventDefault(); pasteSel(null, 'valores'); return; }
   if (mod && !e.shiftKey && (e.key === 'PageDown' || e.key === 'PageUp') && multiOn()) { e.preventDefault(); stepHoja(e.key === 'PageDown' ? 1 : -1); return; }
   if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && /^Digit[123]$/.test(e.code)) {
     e.preventDefault(); setView(['reporte', 'ficha', 'tabla'][+e.code.slice(5) - 1]); return;
@@ -4836,6 +4961,12 @@ function snack(text, actionLabel, onAction) {
   // Con la hoja inferior abierta (por ejemplo, el panel de alineación), el aviso va arriba de ella y no la tapa (v0.0.15)
   const m = $('menu');
   s.style.bottom = m.hidden ? '' : `${Math.round(m.offsetHeight) + 12}px`;
+  // …pero sin tapar la barra de vistas (v0.0.34: con la tira de planillas arriba queda más abajo)
+  if (!m.hidden) {
+    const vb = $('viewbar').getBoundingClientRect();
+    const max = window.innerHeight - vb.bottom - 6 - s.offsetHeight;
+    if (vb.bottom > 0 && max > 0 && max < m.offsetHeight + 12) s.style.bottom = `${Math.round(max)}px`;
+  }
   s.classList.add('show');
   clearTimeout(snack.t);
   snack.t = setTimeout(() => s.classList.remove('show'), actionLabel ? 6000 : 2600);
@@ -4885,12 +5016,450 @@ initNative({
 setStatusBar('#1E7B4F', true);
 
 let started = false; // la primera planilla ya se abrió (para el link, v0.0.12)
+// ======================================================================================================================
+// v0.0.34: Copiar formato, barra de formatos, asistente de fórmulas, tira de planillas y Configuración por planilla
+// ======================================================================================================================
+const FB_KEY = 'planillas-barra-formato'; // '0' = sin la barra de formatos (de cada dispositivo)
+const FILEBAR_KEY = 'planillas-tira'; // '0' = sin la tira de planillas de arriba (de cada dispositivo)
+const prefOn = (k) => { try { return localStorage.getItem(k) !== '0'; } catch { return true; } };
+const prefSet = (k, on) => { try { localStorage.setItem(k, on ? '1' : '0'); } catch { /* nada */ } };
+
+// ---------- Copiar formato (brocha, v0.0.34) ----------
+// Toma el formato de la celda o del rango elegido (todo lo de «Formato de celda» y la alineación) y lo pone en la celda
+// que se toca después (con el tamaño de lo copiado) o en el rango que se elige arrastrando (repetido, como Excel). Un uso;
+// Esc o «Cancelar» del aviso lo dejan sin usar. Las combinadas no se copian (eso sigue en Combinar).
+let brush = null; // { sty: [[estilo|null]], h, w, name }
+function brushStart() {
+  commit();
+  if (isRO()) { roNotice(); return; }
+  if (brush) { brushStop(true); return; }
+  const R = rect();
+  const r2 = Math.min(R.r2, sheet.rows - 1); const c2 = Math.min(R.c2, sheet.cols - 1);
+  if ((r2 - R.r1 + 1) * (c2 - R.c1 + 1) > 60000) { snack('Elegí un rango más chico para copiar su formato'); return; }
+  const sty = [];
+  for (let r = R.r1; r <= r2; r++) {
+    const row = [];
+    for (let c = R.c1; c <= c2; c++) { const st = sheet.styles[ref(r, c)]; row.push(st ? JSON.parse(JSON.stringify(st)) : null); }
+    sty.push(row);
+  }
+  brush = { sty, h: sty.length, w: sty[0].length, name: rectName(R) };
+  fbClose();
+  paintFmtBar();
+  document.body.classList.add('brocha');
+  snack(`Copiar formato de ${brush.name}: tocá la celda donde va (o elegí un rango arrastrando)`, 'Cancelar', () => brushStop(true));
+}
+function brushStop(told) {
+  if (!brush) return;
+  brush = null;
+  document.body.classList.remove('brocha');
+  paintFmtBar();
+  if (told) snack('Copiar formato: cancelado');
+}
+function brushApply() {
+  const b = brush;
+  if (!b) return;
+  brush = null;
+  document.body.classList.remove('brocha');
+  if (isRO()) { roNotice(); paintFmtBar(); return; }
+  const D = isRange() ? rect() : { r1: sel.r, c1: sel.c, r2: sel.r + b.h - 1, c2: sel.c + b.w - 1 };
+  D.r2 = Math.min(D.r2, 9999); D.c2 = Math.min(D.c2, 701);
+  withUndo(`Formato de ${b.name} copiado en ${rectName(D)}`, () => {
+    for (let r = D.r1; r <= D.r2; r++) {
+      for (let c = D.c1; c <= D.c2; c++) {
+        const st = b.sty[(r - D.r1) % b.h][(c - D.c1) % b.w]; const k = ref(r, c);
+        if (st) sheet.styles[k] = JSON.parse(JSON.stringify(st)); else delete sheet.styles[k];
+      }
+    }
+    sheet.rows = Math.max(sheet.rows, D.r2 + 1); sheet.cols = Math.max(sheet.cols, D.c2 + 1);
+  });
+  selectRect(D.r1, D.c1, D.r2, D.c2);
+}
+
+// ---------- Barra de formatos (v0.0.34) ----------
+// En la Grilla, debajo de la barra de fórmula: lo más usado a un toque (Copiar formato, negrita, cursiva, subrayado,
+// tachado, color, relleno, alineación, ajustar texto, bordes, combinar, moneda, %, miles, formato de número, tamaño, borrar
+// formato y «⋯» = el panel completo). Muestra cómo está la celda activa. Se puede esconder en ⋮ → Configuración….
+const fmtBar = $('fmtbar');
+const NF_CUR = '"$ "#,##0.00'; const NF_PCT = '0%'; const NF_MIL = '#,##0';
+const fbSvg = (inner, fill = false) => `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="${fill ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`;
+const FB_ICON = {
+  brush: fbSvg('<rect x="3" y="3" width="14" height="6" rx="1.5"/><path d="M17 6h3v6h-9v3"/><rect x="9.5" y="15" width="3" height="6" rx="1" fill="currentColor"/>'),
+  bg: fbSvg('<path d="M5 11l7-7 7 7-6.5 6.5a2 2 0 0 1-2.8 0L5 13.8a2 2 0 0 1 0-2.8z"/><path d="M8 3l3 3"/><path d="M20 15s1.5 2 1.5 3a1.5 1.5 0 0 1-3 0c0-1 1.5-3 1.5-3z" fill="currentColor"/>'),
+  merge: fbSvg('<rect x="3" y="5" width="18" height="14" rx="1.5"/><path d="M7 12h10M9.5 9.5L7 12l2.5 2.5M14.5 9.5L17 12l-2.5 2.5"/>'),
+  clr: fbSvg('<path d="M4 6h12M10 6v12"/><path d="M15 14l6 6M21 14l-6 6"/>'),
+};
+const FB_BTNS = [
+  ['brush', FB_ICON.brush, 'Copiar formato (después tocá dónde va)'], '|',
+  ['b', '<b>N</b>', 'Negrita'], ['i', '<i style="font-family:Georgia,serif">K</i>', 'Cursiva'], ['u', '<u>S</u>', 'Subrayado'], ['s', '<s>ab</s>', 'Tachado'], '|',
+  ['fc', '<span class="fb-c"><b>A</b><i data-bar="fc"></i></span>', 'Color del texto'], ['bg', `<span class="fb-c">${FB_ICON.bg}<i data-bar="bg"></i></span>`, 'Relleno'], '|',
+  ['left', '', 'Alinear a la izquierda'], ['center', '', 'Centrar'], ['right', '', 'Alinear a la derecha'], ['wr', '', 'Ajustar texto'], '|',
+  ['bd', '', 'Bordes'], ['merge', FB_ICON.merge, 'Combinar / separar celdas'], '|',
+  ['cur', '$', 'Moneda ($)'], ['pct', '%', 'Porcentaje'], ['mil', '<small>1.000</small>', 'Separador de miles'], ['nf', '<small>123</small>▾', 'Número, fecha o moneda…'],
+  ['fs', '<small>Tam.</small>▾', 'Tamaño de letra'], '|',
+  ['clr', FB_ICON.clr, 'Borrar el formato'], ['more', '⋯', 'Formato de celda (todo)…'],
+];
+function drawFmtBar() {
+  if (!fmtBar) return;
+  fmtBar.innerHTML = FB_BTNS.map((x) => {
+    if (x === '|') return '<span class="fb-sep" aria-hidden="true"></span>';
+    const [q, html, t] = x;
+    const inner = html || (q === 'wr' ? alIcon('wrap') : q === 'bd' ? bdIcon('all') : alIcon(q));
+    return `<button type="button" class="fb fb-${q}" data-q="${q}" aria-label="${esc(t)}" title="${esc(t)}">${inner}</button>`;
+  }).join('');
+}
+drawFmtBar();
+function paintFmtBar() {
+  if (!fmtBar || fmtBar.hidden || !sheet) return;
+  const st = sheet.styles[ref(sel.r, sel.c)] || {};
+  for (const b of fmtBar.querySelectorAll('button[data-q]')) {
+    const q = b.dataset.q; let on = false;
+    if (FMT_TXT[q]) on = !!st[q];
+    else if (q === 'left' || q === 'center' || q === 'right') on = st.ha === q;
+    else if (q === 'wr') on = !!st.wr;
+    else if (q === 'merge') on = !!mergeAt(sel.r, sel.c);
+    else if (q === 'brush') on = !!brush;
+    else if (q === 'cur') on = st.nf === NF_CUR;
+    else if (q === 'pct') on = st.nf === NF_PCT || st.nf === '0.00%';
+    else if (q === 'mil') on = st.nf === NF_MIL || st.nf === '#,##0.00';
+    if (b.classList.contains('on') !== on) { b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
+  }
+  const fc = fmtBar.querySelector('i[data-bar="fc"]'); if (fc) fc.style.background = st.fc || '#000000';
+  const bg = fmtBar.querySelector('i[data-bar="bg"]'); if (bg) bg.style.background = st.bg || 'transparent';
+  const fs = fmtBar.querySelector('.fb-fs small'); if (fs) fs.textContent = st.fs ? String(st.fs) : 'Tam.';
+}
+// Ventanita de colores, bordes, formatos de número y tamaños, debajo del botón
+const fbPop = document.createElement('div');
+fbPop.className = 'fb-pop'; fbPop.hidden = true; fbPop.setAttribute('role', 'dialog');
+document.body.appendChild(fbPop);
+function fbClose() { fbPop.hidden = true; fbPop.dataset.q = ''; }
+function fbOpen(btn, q) {
+  if (!fbPop.hidden && fbPop.dataset.q === q) { fbClose(); return; }
+  const st = sheet.styles[ref(sel.r, sel.c)] || {};
+  const sw = (key, list, none) => `<button type="button" class="sw sw-none${!st[key] ? ' on' : ''}" data-pf="${key}" data-v="" aria-label="${none}">${key === 'fc' ? 'A' : '∅'}</button>`
+    + list.map((c) => `<button type="button" class="sw${String(st[key]).toUpperCase() === c ? ' on' : ''}" data-pf="${key}" data-v="${c}" style="background:${c}" aria-label="${c}"></button>`).join('');
+  let html;
+  if (q === 'fc') html = `<div class="fb-pop-t">Color del texto</div><div class="fm-sw">${sw('fc', FC_COLS, 'Automático')}</div>`;
+  else if (q === 'bg') html = `<div class="fb-pop-t">Relleno</div><div class="fm-sw">${sw('bg', BG_COLS, 'Sin relleno')}</div>`;
+  else if (q === 'bd') {
+    html = `<div class="fb-pop-t">Bordes (línea: ${esc(BD_ST.find(([x]) => x === bdPen.st)[1].toLowerCase())})</div><div class="fm-bd">`
+      + BD_WHERE.map(([w, l]) => `<button type="button" class="al-b fm-bw" data-pf="bd" data-v="${w}">${bdIcon(w)}<small>${l}</small></button>`).join('')
+      + '</div><button type="button" class="text-btn fb-pop-more" data-pf="more">Línea y color del borde…</button>';
+  } else if (q === 'nf') {
+    const cur = st.nf || '';
+    html = '<div class="fb-pop-t">Número, fecha o moneda</div><div class="fb-pop-list">'
+      + NF_OPTS.map(([x, l]) => `<button type="button" class="fm-o${x === cur ? ' on' : ''}" data-pf="nf" data-v="${esc(x)}"><span>${l}</span></button>`).join('') + '</div>';
+  } else if (q === 'fs') {
+    const cur = st.fs ? +st.fs : 0;
+    html = `<div class="fb-pop-t">Tamaño de letra (puntos)</div><div class="fm-sw fm-fs"><button type="button" class="sw${!cur ? ' on' : ''}" data-pf="fs" data-v="">A</button>`
+      + FS_OPTS.map((z) => `<button type="button" class="sw${z === cur ? ' on' : ''}" data-pf="fs" data-v="${z}">${z}</button>`).join('') + '</div>';
+  } else return;
+  fbPop.innerHTML = html;
+  fbPop.dataset.q = q;
+  fbPop.hidden = false;
+  const r = btn.getBoundingClientRect();
+  const W = Math.min(fbPop.offsetWidth || 300, window.innerWidth - 12);
+  fbPop.style.left = `${Math.max(6, Math.min(r.left, window.innerWidth - W - 6))}px`;
+  fbPop.style.top = `${r.bottom + 4}px`;
+  fbPop.style.maxHeight = `${Math.max(160, window.innerHeight - r.bottom - 16)}px`;
+}
+document.addEventListener('pointerdown', (e) => { if (!fbPop.hidden && !fbPop.contains(e.target) && !(fmtBar && fmtBar.contains(e.target))) fbClose(); }, true);
+fbPop.addEventListener('pointerdown', (e) => { if (e.target.closest('button')) e.preventDefault(); });
+fbPop.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-pf]');
+  if (!b || !sheet) return;
+  const f = b.dataset.pf; const v = b.dataset.v || '';
+  if (f === 'more') { fbClose(); showFmt(); return; }
+  if (f === 'bd') { setBorders(v); fbClose(); return; }
+  if (f === 'fc') setFmt('fc', v, v ? 'Color del texto' : 'Color automático');
+  else if (f === 'bg') setFmt('bg', v, v ? 'Relleno' : 'Sin relleno');
+  else if (f === 'nf') { const o = NF_OPTS.find(([x]) => x === v); setFmt('nf', v, `Formato: ${o ? o[1] : v}`); } else if (f === 'fs') setFmt('fs', v ? +v : 0, v ? `Tamaño: ${v} pt` : 'Tamaño normal');
+  fbClose();
+});
+function nfToggle(nf, label) {
+  const cur = (sheet.styles[ref(sel.r, sel.c)] || {}).nf || '';
+  setFmt('nf', cur === nf ? '' : nf, cur === nf ? 'Formato: Automático' : `Formato: ${label}`);
+}
+function clearFormats() {
+  commit();
+  if (isRO()) { roNotice(); return; }
+  const R = rect(); const keep = { sel, far };
+  withUndo(`Formato borrado (${rectName(R)})`, () => { eachInRect((k) => { delete sheet.styles[k]; }); });
+  sel = keep.sel; far = keep.far; paintSelection();
+}
+if (fmtBar) {
+  fmtBar.addEventListener('pointerdown', (e) => { if (e.target.closest('button')) e.preventDefault(); }); // no cierra el teclado
+  fmtBar.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-q]');
+    if (!b || !sheet) return;
+    const q = b.dataset.q;
+    if (q !== 'brush' && brush) brushStop(false);
+    const st = sheet.styles[ref(sel.r, sel.c)] || {};
+    if (q === 'brush') brushStart();
+    else if (FMT_TXT[q]) toggleFmt(q);
+    else if (q === 'left' || q === 'center' || q === 'right') setAlign('ha', st.ha === q ? '' : q);
+    else if (q === 'wr') setAlign('wr', !st.wr);
+    else if (q === 'merge') { commit(); if (isRO()) roNotice(); else toggleMerge(); } else if (q === 'cur') nfToggle(NF_CUR, 'Moneda ($)');
+    else if (q === 'pct') nfToggle(NF_PCT, 'Porcentaje');
+    else if (q === 'mil') nfToggle(NF_MIL, 'Con separador de miles');
+    else if (q === 'clr') clearFormats();
+    else if (q === 'more') { fbClose(); showFmt(); } else { commit(); if (isRO()) { roNotice(); return; } fbOpen(b, q); }
+  });
+}
+function applyFmtBar() {
+  if (!fmtBar) return;
+  fmtBar.hidden = view !== 'tabla' || !prefOn(FB_KEY);
+  if (fmtBar.hidden) fbClose(); else paintFmtBar();
+}
+
+// ---------- Asistente de fórmulas (v0.0.34) ----------
+// Escribiendo una fórmula: al poner «=» aparece la lista de funciones, que se achica con cada letra (sin importar acentos
+// ni mayúsculas; primero las que empiezan así, después las que lo contienen). Tocar una (o Tab, o ↑↓ y Enter) pone
+// «NOMBRE(». Dentro de los paréntesis, una ayuda muestra los argumentos con el que se está escribiendo resaltado.
+// No le saca el foco al campo (el teclado del celular sigue abierto) y deja tocar celdas para armar la fórmula.
+const acBox = document.createElement('div');
+acBox.className = 'fxa'; acBox.hidden = true; acBox.setAttribute('role', 'listbox'); acBox.setAttribute('aria-label', 'Funciones sugeridas');
+document.body.appendChild(acBox);
+const foldTxt = (t) => String(t).normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase();
+const FX_FOLD = FUNCS.map((f) => ({ f, k: foldTxt(f.es), e: f.en }));
+const AC_WORD = /(^|[=(;+\-*/^&<>\s])([A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9._]*)$/;
+let ac = null; // { el, start, end, list, i } (lista) o { el, hint } (ayuda)
+let acMuted = null; // Esc: no se vuelve a abrir hasta que cambie lo escrito
+let acRaf = 0;
+const acSoon = () => { if (acRaf) return; acRaf = requestAnimationFrame(() => { acRaf = 0; acScan(); }); };
+function acHide() { ac = null; if (!acBox.hidden) { acBox.hidden = true; acBox.innerHTML = ''; } }
+// La función (con nombre conocido) en cuyos paréntesis está el cursor, y en qué argumento
+function acInside(before) {
+  const st = []; let q = false; let word = '';
+  for (const ch of before) {
+    if (ch === '"') { q = !q; word = ''; continue; }
+    if (q) continue;
+    if (/[A-Za-z0-9._ÁÉÍÓÚÜÑáéíóúüñ]/.test(ch)) { word += ch; continue; }
+    if (ch === '(') st.push({ n: word, a: 0 }); else if (ch === ')') st.pop(); else if (ch === ';' && st.length) st[st.length - 1].a++;
+    word = '';
+  }
+  for (let i = st.length - 1; i >= 0; i--) {
+    if (!st[i].n) continue;
+    const k = foldTxt(st[i].n); const x = FX_FOLD.find((y) => y.k === k || y.e === k);
+    return x ? { f: x.f, a: st[i].a } : null;
+  }
+  return null;
+}
+function acScan() {
+  const a = document.activeElement;
+  const el = editing && (a === formula || a === cellEd) ? a : null;
+  if (!el || isRO() || view !== 'tabla') { acHide(); return; }
+  const v = el.value; const at = el.selectionStart ?? v.length;
+  if (v[0] !== '=' || el.selectionEnd !== at || v === acMuted) { acHide(); return; }
+  acMuted = null;
+  const before = v.slice(0, at);
+  if ((before.match(/"/g) || []).length % 2) { acHide(); return; } // dentro de un texto entre comillas
+  let list = null; let start = at;
+  const m = AC_WORD.exec(before);
+  if (m && v[at] !== '(' && !/^[A-Za-z]{1,3}\d+$/.test(m[2])) {
+    const q = foldTxt(m[2]); start = at - m[2].length;
+    const pre = FX_FOLD.filter((x) => x.k.startsWith(q) || x.e.startsWith(q));
+    const mid = q.length >= 2 ? FX_FOLD.filter((x) => !pre.includes(x) && x.k.includes(q)) : [];
+    list = pre.concat(mid).map((x) => x.f);
+    if (list.length === 1 && foldTxt(list[0].es) === q) list = null; // ya está escrita entera
+  } else if (before === '=') list = FUNCS.slice();
+  if (list && list.length) {
+    const same = ac && ac.list && ac.el === el && ac.start === start && ac.list.length === list.length && ac.list[0] === list[0];
+    ac = { el, start, end: at, list, i: same ? Math.min(ac.i, list.length - 1) : -1, all: before === '=' };
+    acDraw();
+    return;
+  }
+  const fx = acInside(before);
+  if (fx) { ac = { el, hint: fx }; acDraw(); return; }
+  acHide();
+}
+function acDraw() {
+  const kb = hasKeyboard();
+  if (ac.hint) {
+    const { f, a } = ac.hint;
+    const parts = f.args.split('; ');
+    let on = Math.min(a, parts.length - 1);
+    if (parts[on] === '…' && on > 0) on--;
+    acBox.className = 'fxa hint';
+    acBox.innerHTML = `<b>${esc(f.es)}</b>(${parts.map((p, i) => (i === on ? `<u>${esc(p)}</u>` : esc(p))).join('; ')})<small>${esc(f.d)}</small>`;
+  } else {
+    acBox.className = 'fxa';
+    acBox.innerHTML = `<div class="fxa-h"><span>fx ${ac.all ? 'Funciones: escribí para filtrar' : `${ac.list.length} ${ac.list.length === 1 ? 'función' : 'funciones'}`}</span><span class="fxa-x" data-x="1" role="button" aria-label="Cerrar la lista (para tocar celdas)">×</span></div>`
+      + ac.list.map((f, i) => `<div class="fxa-i${i === ac.i ? ' on' : ''}" role="option" data-i="${i}"><b>${esc(f.es)}</b>(${esc(f.args)})<small>${esc(f.d)}</small></div>`).join('')
+      + `<div class="fxa-f">${kb ? '↑ ↓ elegir · Tab o Enter: usar · Esc: cerrar' : 'Tocá una para usarla (o seguí escribiendo)'}</div>`;
+  }
+  acBox.hidden = false;
+  acPlace();
+}
+function acPlace() {
+  if (!ac || acBox.hidden) return;
+  const el = ac.el.isConnected && !ac.el.hidden ? ac.el : formula;
+  const r = el.getBoundingClientRect();
+  const vv = window.visualViewport;
+  const vh = vv ? vv.height + vv.offsetTop : window.innerHeight;
+  const W = Math.min(ac.hint ? 360 : 340, window.innerWidth - 12);
+  acBox.style.width = `${W}px`;
+  acBox.style.left = `${Math.max(6, Math.min(r.left, window.innerWidth - W - 6))}px`;
+  acBox.style.maxHeight = 'none';
+  // Recién escrito «=»: más baja, para que se vean las celdas que se pueden tocar para armar la fórmula
+  const want = Math.min(acBox.scrollHeight, ac.hint ? 120 : ac.all ? 210 : 300);
+  const below = vh - r.bottom - 8; const above = r.top - 8;
+  if (below >= want || below >= above) { acBox.style.top = `${r.bottom + 2}px`; acBox.style.maxHeight = `${Math.max(60, Math.min(want, below))}px`; } else {
+    const h = Math.max(60, Math.min(want, above));
+    acBox.style.top = `${r.top - 2 - h}px`; acBox.style.maxHeight = `${h}px`;
+  }
+  const on = acBox.querySelector('.fxa-i.on');
+  if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest' });
+}
+function acPick(i) {
+  if (!ac || !ac.list) return;
+  const f = ac.list[i]; const el = ac.el;
+  if (!f || !el) return;
+  const v = el.value; const ins = `${f.es}(`;
+  const nv = v.slice(0, ac.start) + ins + v.slice(ac.end);
+  el.value = nv; formula.value = nv;
+  if (!cellEd.hidden) cellEd.value = nv;
+  const pos = ac.start + ins.length;
+  try { el.setSelectionRange(pos, pos); } catch { /* nada */ }
+  lastPoint = null;
+  liveUpdate(); fitCellEd(); fitFormula(); setEnterHint();
+  acScan();
+}
+// Teclas con la lista abierta (desde editKeys): ↑ ↓, Tab, Enter (si se eligió una con las flechas) y Esc
+function acKey(e) {
+  if (!ac || acBox.hidden || !ac.list) return false;
+  const n = ac.list.length;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    ac.i = ac.i < 0 ? (e.key === 'ArrowDown' ? 0 : n - 1) : (ac.i + (e.key === 'ArrowDown' ? 1 : -1) + n) % n;
+    acDraw(); return true;
+  }
+  if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); acPick(ac.i < 0 ? 0 : ac.i); return true; }
+  if (e.key === 'Enter' && ac.i >= 0 && !e.altKey) { e.preventDefault(); acPick(ac.i); return true; }
+  if (e.key === 'Escape') { e.preventDefault(); acClose(); return true; }
+  return false;
+}
+let acTouch = null;
+acBox.addEventListener('pointerdown', (e) => { e.preventDefault(); }); // el campo no pierde el foco
+acBox.addEventListener('touchstart', (e) => { const t = e.touches[0]; acTouch = t ? { x: t.clientX, y: t.clientY, at: acBox.scrollTop } : null; }, { passive: true });
+acBox.addEventListener('touchend', (e) => {
+  const it = e.target.closest('.fxa-i');
+  const t = e.changedTouches[0];
+  const moved = !acTouch || !t || Math.abs(t.clientY - acTouch.y) > 8 || Math.abs(t.clientX - acTouch.x) > 8 || acBox.scrollTop !== acTouch.at;
+  acTouch = null;
+  if (e.cancelable) e.preventDefault(); // sin clic (no cierra el teclado)
+  if (moved) return;
+  if (e.target.closest('[data-x]')) { acClose(); return; }
+  if (it) acPick(+it.dataset.i);
+}, { passive: false });
+acBox.addEventListener('click', (e) => { if (e.target.closest('[data-x]')) { acClose(); return; } const it = e.target.closest('.fxa-i'); if (it) acPick(+it.dataset.i); });
+// «×» (o Esc): se cierra hasta que cambie lo escrito
+function acClose() { if (ac && ac.el) acMuted = ac.el.value; acHide(); }
+for (const el of [formula, cellEd]) {
+  el.addEventListener('focus', () => setTimeout(acScan, 0));
+  el.addEventListener('blur', () => setTimeout(() => { const a = document.activeElement; if (a !== formula && a !== cellEd) acHide(); }, 0));
+  el.addEventListener('keyup', (e) => { if (/^(Arrow(Left|Right)|Home|End)$/.test(e.key)) acScan(); });
+  el.addEventListener('click', acSoon);
+}
+window.addEventListener('resize', () => { if (ac) acPlace(); });
+if (window.visualViewport) window.visualViewport.addEventListener('resize', () => { if (ac) acPlace(); });
+wrap.addEventListener('scroll', () => { if (ac) acPlace(); }, { passive: true });
+
+// ---------- Tira de planillas (v0.0.34) ----------
+// Arriba, debajo del título: una pestaña por planilla guardada en el dispositivo (las de la cuenta y las compartidas
+// también), en el orden en que se crearon, para pasar de una a otra con un toque. La abierta, resaltada. Tocar la
+// abierta (o mantener apretada cualquiera) = su menú de Mis planillas; «+» = planilla nueva. Se arma con lo que se lee al
+// abrir la app y se actualiza sola con cada archivo guardado o borrado (store.js avisa: nuevo, renombrado o borrado),
+// sin volver a leer la lista. Se puede esconder en ⋮ → Configuración….
+const fileBar = $('filebar');
+let flFiles = new Map(); // id → { n: nombre, c: creada, g: hoja de Google }
+let flT = 0;
+const fileBarSoon = () => { clearTimeout(flT); flT = setTimeout(() => paintFileBar(), 80); };
+function fileBarInit(files) {
+  flFiles = new Map();
+  for (const f of files || []) flFiles.set(f.id, { n: f.name, c: f.created || f.updated || 0, g: !!f.g });
+}
+setStoreWatch((file, id) => {
+  if (!file) { if (flFiles.delete(id)) fileBarSoon(); return; }
+  const cur = flFiles.get(id);
+  if (!cur || cur.n !== file.name) { flFiles.set(id, { n: file.name, c: (cur && cur.c) || file.created || Date.now(), g: !!file.g }); fileBarSoon(); }
+});
+function paintFileBar(scroll = false) {
+  if (!fileBar) return;
+  if (!sheet || !prefOn(FILEBAR_KEY)) { fileBar.hidden = true; return; }
+  if (!flFiles.has(sheet.id)) flFiles.set(sheet.id, { n: sheet.name, c: sheet.created || Date.now(), g: !!sheet.g });
+  const list = [...flFiles.entries()].sort((a, b) => a[1].c - b[1].c || (a[0] < b[0] ? -1 : 1));
+  const box = fileBar.querySelector('.fl-tabs'); const left = box ? box.scrollLeft : 0;
+  fileBar.hidden = false;
+  fileBar.innerHTML = `<div class="fl-tabs" role="tablist" aria-label="Planillas">${list.map(([id, x]) => {
+    const on = id === sheet.id; const n = on ? sheet.name : x.n;
+    return `<button class="fl${on ? ' on' : ''}${x.g ? ' g' : ''}" type="button" role="tab" aria-selected="${on}" data-id="${esc(id)}" title="${esc(n)}${x.g ? ' (hoja de Google)' : ''}">${esc(n)}</button>`;
+  }).join('')}</div>`
+    + '<button class="fl-add" type="button" data-act="new" aria-label="Planilla nueva" title="Planilla nueva">+</button>';
+  const nb = fileBar.querySelector('.fl-tabs');
+  nb.scrollLeft = left;
+  if (scroll) { const on = nb.querySelector('.fl.on'); if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+}
+async function fileBarMenu(id) {
+  const f = await getFile(id);
+  if (f) fileMenu(f);
+}
+if (fileBar) {
+  let lp = 0; let lpDone = false;
+  fileBar.addEventListener('click', async (e) => {
+    if (lpDone) { lpDone = false; return; }
+    const b = e.target.closest('button');
+    if (!b || !sheet) return;
+    if (b.dataset.act === 'new') { newSheetAsk(); return; }
+    const id = b.dataset.id;
+    if (!id) return;
+    if (id === sheet.id) { fileBarMenu(id); return; }
+    const f = await getFile(id);
+    if (!f) { flFiles.delete(id); paintFileBar(); snack('Esa planilla ya no está en este dispositivo'); return; }
+    closeMenu();
+    await openFile(f);
+  });
+  fileBar.addEventListener('contextmenu', (e) => {
+    const b = e.target.closest('.fl');
+    if (!b) return;
+    e.preventDefault();
+    fileBarMenu(b.dataset.id);
+  });
+  fileBar.addEventListener('touchstart', (e) => {
+    const b = e.target.closest('.fl');
+    clearTimeout(lp); lpDone = false;
+    if (!b) return;
+    lp = setTimeout(() => { lpDone = true; fileBarMenu(b.dataset.id); }, 550);
+  }, { passive: true });
+  const stopLp = () => clearTimeout(lp);
+  fileBar.addEventListener('touchmove', stopLp, { passive: true });
+  fileBar.addEventListener('touchend', stopLp, { passive: true });
+  fileBar.addEventListener('touchcancel', stopLp, { passive: true });
+}
+
+// ---------- Configuración (⋮ → Configuración…; v0.0.27, por planilla desde la v0.0.34) ----------
+function showAjustes() {
+  const name = sheet ? sheet.name : '';
+  openDialog('Configuración', `<div class="aj-sec">Esta planilla: «${esc(name)}»</div>`
+    + `<label class="aj-row"><input type="checkbox" id="aj-hojas"${multiOn() ? ' checked' : ''}><span><b>Varias hojas</b><br>`
+    + '<small>Pestañas abajo para tener varias hojas en esta planilla, como en Excel. Se elige en cada planilla: las demás no cambian. '
+    + 'Desactivarla no borra ninguna hoja: se ve la primera, con un aviso.</small></span></label>'
+    + '<div class="aj-sec">Pantalla (en este dispositivo)</div>'
+    + `<label class="aj-row"><input type="checkbox" id="aj-tira"${prefOn(FILEBAR_KEY) ? ' checked' : ''}><span><b>Tira de planillas arriba</b><br>`
+    + '<small>Una pestaña por planilla, para pasar de una a otra con un toque.</small></span></label>'
+    + `<label class="aj-row"><input type="checkbox" id="aj-fmt"${prefOn(FB_KEY) ? ' checked' : ''}><span><b>Barra de formatos</b> (Grilla)<br>`
+    + '<small>Copiar formato, negrita, colores, alineación, bordes, moneda y más, a un toque.</small></span></label>');
+  $('aj-hojas').addEventListener('change', (e) => setMulti(e.target.checked));
+  $('aj-tira').addEventListener('change', (e) => { prefSet(FILEBAR_KEY, e.target.checked); paintFileBar(true); });
+  $('aj-fmt').addEventListener('change', (e) => { prefSet(FB_KEY, e.target.checked); applyFmtBar(); });
+}
+
 async function start() {
   try { await recoverPending(); } catch { /* sin copia pendiente */ }
   let files = [];
   try { files = await listFiles(); } catch { files = []; }
   let last = null;
   try { last = localStorage.getItem(LAST_KEY); legacyView = localStorage.getItem(VIEW_KEY) === 'ficha' ? 'ficha' : 'tabla'; } catch { /* nada */ }
+  fileBarInit(files); // tira de planillas (v0.0.34)
   let f = files.find((x) => x.id === last) || files[0];
   if (!f) f = await firstFile();
   await openFile(f);

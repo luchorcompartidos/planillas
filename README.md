@@ -38,3 +38,7 @@ Planillas tipo Excel pensadas primero para el celular: web + Android (Capacitor,
 | v0.0.28 | Varias hojas completas: fórmulas que usan otra hoja (=Hoja2!A1), duplicar y mover hojas, .xlsx con todas las hojas (al importar uno de varias, pregunta) |
 | v0.0.29 | La Grilla dibuja solo las filas que se ven: planillas de miles de filas abren y se deslizan fluidas (también en tablets viejas) |
 | v0.0.30 | La Grilla dibuja solo las columnas que se ven y el Reporte solo las filas que se ven: planillas muy anchas y reportes de miles de registros, fluidos |
+| v0.0.31 | Deshacer de las hojas (agregar, duplicar, renombrar, mover y borrar hojas) |
+| v0.0.32 | Hojas de Google en vivo (prueba chica): abrir una hoja de Google, leer y escribir celdas y ver los cambios de otros |
+| v0.0.33 | Hojas de Google: el formato va y viene, insertar/borrar filas y columnas como en Google; renglones dentro de una celda |
+| v0.0.34 | Barra de formatos, Copiar formato, asistente de fórmulas (lista al escribir «=»), pegado especial, «Varias hojas» de cada planilla, tira de planillas arriba y recálculo al borrar una celda |

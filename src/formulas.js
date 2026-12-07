@@ -984,6 +984,25 @@ export function offsetRefs(raw, dr, dc) {
     return p && q ? { r1: p.r, c1: p.c, r2: q.r, c2: q.c } : null;
   }, () => true);
 }
+// Pegado especial «Transponer» (v0.0.34): la fórmula de la celda «from» va a «to» con filas y columnas cambiadas. Una
+// referencia relativa (A1) se cambia igual que las celdas (lo que estaba una fila arriba queda una columna a la izquierda),
+// como Excel; con «$» en la fila o en la columna, esa parte queda fija y la otra se corre como al copiar.
+export function transposeRefs(raw, from, to) {
+  const dr = to.r - from.r; const dc = to.c - from.c;
+  const mv = (t, r, c) => {
+    let nr; let nc;
+    if (!t.ra && !t.ca) { nr = to.r + (c - from.c); nc = to.c + (r - from.r); } else { nr = t.ra ? r : r + dr; nc = t.ca ? c : c + dc; }
+    return nr < 0 || nc < 0 ? null : { r: nr, c: nc };
+  };
+  return mapRefs(raw, (t) => mv(t, t.r, t.c), (R, a, b) => {
+    if (!a) {
+      if (R.r1 != null) { const x = R.r1 + dr; const y = R.r2 + dr; return x < 0 ? null : { ...R, r1: x, r2: y }; }
+      const x = R.c1 + dc; const y = R.c2 + dc; return x < 0 ? null : { ...R, c1: x, c2: y };
+    }
+    const p = mv(a, R.r1, R.c1); const q = mv(b, R.r2, R.c2);
+    return p && q ? { r1: Math.min(p.r, q.r), c1: Math.min(p.c, q.c), r2: Math.max(p.r, q.r), c2: Math.max(p.c, q.c) } : null;
+  }, () => true);
+}
 // Cortar y pegar (mover) un rango, como Excel (v0.0.23): src = { r1, c1, r2, c2 } que se movió dr filas y dc columnas.
 // Una referencia a una celda de src pasa al lugar nuevo; un rango entero dentro de src, también. Una referencia a una
 // celda que quedó tapada por lo pegado (en el destino, fuera de src) pasa a #¡REF!. Lo demás queda igual (también las
