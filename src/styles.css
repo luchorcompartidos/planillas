@@ -710,3 +710,76 @@ body.brocha .grid td { cursor: copy; }
 .aj-sec { font-size: 12px; font-weight: 700; color: var(--verde); text-transform: uppercase; letter-spacing: .03em; margin: 4px 0 6px; }
 .aj-row + .aj-sec { margin-top: 14px; }
 .aj-row + .aj-row { margin-top: 8px; }
+
+/* ---------- v0.0.35 ---------- */
+/* Cálculos al pie (como la barra de estado de Excel): una línea fina abajo a la derecha, solo en la Grilla */
+.statbar { display: flex; justify-content: flex-end; flex: none; background: var(--encab); border-top: 1px solid var(--encab-borde); min-height: 26px; }
+.kb-open .statbar { display: none; }
+.st-btn {
+  display: flex; gap: 14px; align-items: center; justify-content: flex-end; max-width: 100%; min-width: 64px;
+  border: 0; background: transparent; padding: 3px 10px; font-size: 12.5px; color: var(--texto-2);
+  white-space: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-user-select: none; user-select: none;
+}
+.st-btn::-webkit-scrollbar { display: none; }
+.st-btn:active { background: var(--verde-claro); }
+.st-btn b { color: var(--texto); font-weight: 600; }
+.st-vacio { color: #9AA0A6; font-size: 14px; }
+.st-nota { margin: 0 0 8px; color: var(--texto-2); font-size: 14px; }
+.st-row small { font-size: 12px; }
+/* Ordenar arrastrando: la pestaña «levantada» y la raya donde va a quedar */
+body.tab-drag, body.tab-drag * { cursor: grabbing !important; -webkit-user-select: none !important; user-select: none !important; }
+.fl.alzada, .hj.alzada { opacity: .55; outline: 2px dashed #fff; outline-offset: -3px; }
+.hj.alzada { outline-color: var(--verde); }
+.fl.ins-a { box-shadow: inset 4px 0 0 #FFD54F; }
+.fl.ins-d { box-shadow: inset -4px 0 0 #FFD54F; }
+.hj.ins-a { box-shadow: inset 4px 0 0 var(--verde); }
+.hj.ins-d { box-shadow: inset -4px 0 0 var(--verde); }
+.fl-ix { background: rgba(255,255,255,.22); color: #fff; }
+.fl.fl-ix::before { content: "☰ "; }
+/* Índice de planillas: con él abierto se esconde lo de la planilla (vistas, barras, grilla) */
+body.idx-on #viewbar, body.idx-on #formula-bar, body.idx-on #fmtbar, body.idx-on #grid-wrap, body.idx-on #reporte,
+body.idx-on #ficha, body.idx-on #hojabar, body.idx-on #grid-bar, body.idx-on #ficha-bar, body.idx-on #statbar,
+body.idx-on #btn-undo, body.idx-on #btn-redo, body.idx-on .fxa { display: none !important; }
+.indice { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #fff; }
+.ix-herr { display: flex; gap: 6px; align-items: center; padding: 8px 8px 8px 10px; border-bottom: 1px solid var(--linea); background: var(--verde-claro); flex: none; }
+.ix-q { flex: 1; min-width: 0; font-size: 15px; padding: 8px 12px; border-radius: 18px; border: 1px solid var(--encab-borde); background: #fff; color: var(--texto); outline: none; -webkit-appearance: none; appearance: none; }
+.ix-q:focus { border-color: var(--verde); }
+.ix-q::-webkit-search-cancel-button { -webkit-appearance: searchfield-cancel-button; }
+.ix-btn { flex: none; width: 38px; height: 36px; border: 0; border-radius: 8px; background: transparent; font-size: 20px; color: var(--texto); }
+.ix-btn:active { background: var(--verde-medio); }
+.ix-orden { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; padding: 4px 10px; font-size: 13px; background: #FFF8E1; border-bottom: 1px solid var(--linea); flex: none; }
+.ix-orden span { flex: 1 1 auto; color: #6B5600; }
+.ix-scroll { flex: 1; min-height: 0; overflow: auto; -webkit-overflow-scrolling: touch; }
+.ix { border-collapse: separate; border-spacing: 0; font-size: 14px; min-width: 100%; }
+.ix th, .ix td { border-bottom: 1px solid var(--linea); border-right: 1px solid var(--linea); padding: 0 8px; height: 38px; white-space: nowrap; text-align: left; }
+.ix th { position: sticky; top: 0; z-index: 2; background: var(--encab); font-size: 13px; font-weight: 600; color: var(--texto-2); border-bottom-color: var(--encab-borde); }
+.ix th.ix-s, .ix th.ix-u { cursor: pointer; }
+.ix th.ix-s:active, .ix th.ix-u:active { background: var(--verde-claro); }
+.ix th.ix-u { color: var(--verde); }
+.ix td.ix-h, .ix th.ix-h { width: 30px; padding: 0; text-align: center; color: #9AA0A6; font-size: 18px; touch-action: none; cursor: grab; -webkit-user-select: none; user-select: none; }
+.ix td.ix-h.off { color: #DADCE0; cursor: default; touch-action: auto; }
+.ix .ix-n { text-align: right; color: var(--texto-2); width: 40px; }
+.ix td.ix-name, .ix td.ix-u { padding: 0; }
+.ix td.ix-name { position: sticky; left: 0; z-index: 1; background: #fff; box-shadow: 1px 0 0 var(--linea); }
+.ix th[data-sort="name"] { position: sticky; left: 0; z-index: 3; }
+.ix-in { width: 100%; min-width: 120px; height: 37px; border: 0; padding: 0 8px; font: inherit; color: var(--texto); background: transparent; outline: none; }
+.ix td.ix-name .ix-in { min-width: 150px; font-weight: 600; }
+.ix td.ix-u .ix-in { min-width: 140px; }
+.ix-in:focus { background: #FFFDE7; box-shadow: inset 0 0 0 2px var(--verde); }
+.ix-in[readonly] { color: var(--texto-2); }
+.ix-open { border: 1px solid var(--verde); background: #fff; color: var(--verde); border-radius: 14px; padding: 3px 10px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.ix-open:active { background: var(--verde-claro); }
+.ix tr.on td { background: #F1F8F4; }
+.ix tr.on td.ix-name { background: #F1F8F4; }
+.ix tr.on .ix-open { background: var(--verde); color: #fff; }
+.ix .ix-c { color: var(--verde); font-weight: 600; }
+.ix .ix-f { font-variant-numeric: tabular-nums; color: var(--texto-2); font-size: 13px; }
+.ix .ix-loc { color: var(--texto-2); font-size: 13px; }
+.ix th.ix-add { padding: 0 4px; width: 44px; }
+.ix-addc { width: 34px; height: 30px; border: 0; border-radius: 8px; background: transparent; color: var(--verde); font-size: 20px; font-weight: 700; }
+.ix-addc:active { background: var(--verde-claro); }
+.ix tr.alzada td { background: #FFF8E1; }
+.ix tr.ins-a td { box-shadow: inset 0 3px 0 var(--verde); }
+.ix tr.ins-d td { box-shadow: inset 0 -3px 0 var(--verde); }
+.ix-empty { padding: 16px; color: var(--texto-2); margin: 0; }
+.ix-bar { flex: none; padding: 6px 12px; padding-bottom: max(6px, env(safe-area-inset-bottom)); font-size: 12px; color: var(--texto-2); border-top: 1px solid var(--linea); background: var(--encab); }

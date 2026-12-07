@@ -75,12 +75,25 @@
         <button class="rep-tema" id="rep-cfg" type="button" aria-label="Configurar vista del Reporte">⚙ Vista</button>
       </div>
     </main>
+    <main class="indice" id="indice" aria-label="Índice de planillas" hidden>
+      <div class="ix-herr">
+        <input id="ix-q" class="ix-q" type="search" placeholder="Buscar en el índice" aria-label="Buscar en el índice (nombre, descripción, etiqueta…)" autocomplete="off" spellcheck="false" enterkeyhint="search">
+        <button class="ix-btn" id="ix-more" type="button" aria-label="Opciones del índice">⋮</button>
+      </div>
+      <div class="ix-orden" id="ix-orden" hidden></div>
+      <div class="ix-scroll" id="ix-scroll">
+        <table class="ix" id="ix-table"></table>
+        <p class="ix-empty" id="ix-empty" hidden></p>
+      </div>
+      <div class="ix-bar" id="ix-bar"></div>
+    </main>
     <main class="ficha" id="ficha" aria-label="Vista Ficha" hidden>
       <div class="ficha-head" id="ficha-head"></div>
       <div id="ficha-fields"></div>
       <button class="tool add-field" id="btn-add-field" type="button">+ Campo</button>
     </main>
     <nav class="hojabar" id="hojabar" aria-label="Hojas de la planilla" hidden></nav>
+    <div class="statbar" id="statbar" hidden><button class="st-btn" id="st-btn" type="button" aria-label="Cálculos de las celdas elegidas (tocar para elegir cuáles se ven)"></button></div>
     <nav class="bottombar" id="grid-bar" aria-label="Acciones">
       <button class="tool" id="btn-copy" type="button">Copiar</button>
       <button class="tool" id="btn-cut" type="button">Cortar</button>

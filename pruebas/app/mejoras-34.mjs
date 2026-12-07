@@ -182,14 +182,14 @@ await page.evaluate(() => document.getElementById('scrim').click()); await wait(
 await shot('5-pegado');
 
 // 6) Tira de planillas y Varias hojas de cada planilla
-check('tira de planillas arriba con la abierta marcada', await page.$eval('#filebar', (x) => !x.hidden && x.querySelectorAll('.fl').length === 1 && !!x.querySelector('.fl.on')));
+check('tira de planillas arriba con la abierta marcada', await page.$eval('#filebar', (x) => !x.hidden && x.querySelectorAll('.fl[data-id]').length === 1 && !!x.querySelector('.fl.on')));
 await page.tap('#filebar .fl-add'); await wait(300);
 await page.$eval('#dialog input', (x) => { x.value = 'Gastos'; }); await page.evaluate(() => { [...document.querySelectorAll('#dialog-actions button')].pop().click(); }); await wait(500);
-let tabs = await page.$$eval('#filebar .fl', (b) => b.map((x) => `${x.textContent}${x.classList.contains('on') ? '*' : ''}`));
+let tabs = await page.$$eval('#filebar .fl[data-id]', (b) => b.map((x) => `${x.textContent}${x.classList.contains('on') ? '*' : ''}`));
 check('«+» crea «Gastos» y queda abierta en la tira', tabs.length === 2 && tabs[1] === 'Gastos*', tabs.join(' | '));
 await shot('6-tira');
-await page.tap('#filebar .fl:not(.on)'); await wait(400);
-tabs = await page.$$eval('#filebar .fl', (b) => b.map((x) => `${x.textContent}${x.classList.contains('on') ? '*' : ''}`));
+await page.tap('#filebar .fl[data-id]:not(.on)'); await wait(400);
+tabs = await page.$$eval('#filebar .fl[data-id]', (b) => b.map((x) => `${x.textContent}${x.classList.contains('on') ? '*' : ''}`));
 check('tocar la otra pestaña la abre', tabs[0].endsWith('*') && await page.$eval('#file-title', (x) => x.textContent) !== 'Gastos', tabs.join(' | '));
 // Varias hojas en esta (la primera), no en Gastos
 await page.tap('#btn-file-menu'); await wait(200); await menuItem('Configuración'); await wait(200);
@@ -198,9 +198,9 @@ check('Configuración: por planilla y del dispositivo', await page.$eval('#dialo
 await page.$eval('#aj-hojas', (x) => x.click()); await wait(200);
 await page.evaluate(() => document.getElementById('scrim').click()); await wait(150);
 check('Varias hojas activado en esta planilla (pestañas abajo)', await page.$eval('#hojabar', (x) => !x.hidden && !!x.querySelector('.hj-add')));
-await page.tap('#filebar .fl:not(.on)'); await wait(400);
+await page.tap('#filebar .fl[data-id]:not(.on)'); await wait(400);
 check('en «Gastos» sigue desactivado', await page.$eval('#hojabar', (x) => x.hidden));
-await page.tap('#filebar .fl:not(.on)'); await wait(400);
+await page.tap('#filebar .fl[data-id]:not(.on)'); await wait(400);
 check('al volver, la primera sigue con pestañas', await page.$eval('#hojabar', (x) => !x.hidden));
 // Renombrar desde la tira (tocar la abierta = menú)
 await page.tap('#filebar .fl.on'); await wait(300);
@@ -208,7 +208,7 @@ check('tocar la abierta: menú de la planilla', await page.$eval('#menu', (x) =>
 await menuItem('Renombrar'); await wait(200);
 await page.$eval('#dialog input', (x) => { x.value = 'Ventas'; }); await page.evaluate(() => { [...document.querySelectorAll('#dialog-actions button')].pop().click(); }); await wait(600);
 await page.evaluate(() => { const c = document.getElementById('files-close'); if (!document.getElementById('files').hidden) c.click(); }); await wait(200);
-tabs = await page.$$eval('#filebar .fl', (b) => b.map((x) => x.textContent));
+tabs = await page.$$eval('#filebar .fl[data-id]', (b) => b.map((x) => x.textContent));
 check('renombrar se ve en la tira', tabs.includes('Ventas'), tabs.join(' | '));
 // Esconder la barra de formatos y la tira
 await page.tap('#btn-file-menu'); await wait(200); await menuItem('Configuración'); await wait(200);

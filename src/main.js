@@ -202,6 +202,7 @@ let gsLoading = null;
 function save() {
   if (!sheet) return;
   calcGen++; // las fórmulas se vuelven a calcular
+  statSoon(); // cálculos al pie (v0.0.35)
   if (isRO()) { roNotice(); setTimeout(reloadOpen, 0); return; } // por las dudas: lo cambiado en memoria se descarta
   sheet.updated = Date.now();
   histSchedule();
@@ -383,7 +384,7 @@ document.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   const isUndo = k === 'z' && !e.shiftKey; const isRedo = k === 'y' || (k === 'z' && e.shiftKey);
   if (!isUndo && !isRedo) return;
-  if (!$('dialog').hidden || !$('files').hidden || !sheet) return;
+  if (!$('dialog').hidden || !$('files').hidden || !sheet || ixOpen) return;
   const a = document.activeElement;
   if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable)) return;
   e.preventDefault();
@@ -1127,6 +1128,7 @@ function paintSelection() {
   if (!editing) formula.value = getCell(sel.r, sel.c);
   placeFill();
   paintFmtBar(); // cómo está la celda activa (v0.0.34)
+  statSoon(); // cálculos al pie (v0.0.35)
 }
 
 // Lleva una celda (por defecto la activa) a la vista, sin que la tapen los encabezados fijos
@@ -2980,6 +2982,7 @@ function applyView() {
   wrap.hidden = !t; $('formula-bar').hidden = !t; $('grid-bar').hidden = !t;
   reporte.hidden = !p;
   applyFmtBar(); // v0.0.34
+  statShow(); // v0.0.35
   if (!t) brushStop(false);
   paintZoom();
   document.querySelectorAll('#viewbar .vb').forEach((b) => {
@@ -4190,6 +4193,7 @@ async function addFile(f) {
   await putFile(f);
 }
 async function openFile(f) {
+  closeIndice(false); // v0.0.35
   commit();
   histRecord();
   if (sheet && f.id !== sheet.id) await flushNow();
@@ -4459,9 +4463,7 @@ function setMulti(on) {
   snack(on ? `Varias hojas en «${sheet.name}»: activado (pestañas abajo; «+» agrega una hoja)` : `Varias hojas en «${sheet.name}»: desactivado${n > 1 ? ' (no se borró ninguna hoja: se ve la primera)' : ''}`);
 }
 if (hojaBar) {
-  let lp = 0; let lpDone = false;
   hojaBar.addEventListener('click', (e) => {
-    if (lpDone) { lpDone = false; return; }
     const b = e.target.closest('button');
     if (!b || !sheet) return;
     if (b.dataset.act === 'add') addHoja();
@@ -4474,17 +4476,7 @@ if (hojaBar) {
     e.preventDefault();
     hojaMenu(b.dataset.h);
   });
-  // Mantener apretada una pestaña = su menú (también la que no se ve)
-  hojaBar.addEventListener('touchstart', (e) => {
-    const b = e.target.closest('.hj');
-    clearTimeout(lp); lpDone = false;
-    if (!b) return;
-    lp = setTimeout(() => { lpDone = true; if (b.dataset.h !== sheet.ha) goHoja(b.dataset.h); hojaMenu(b.dataset.h); }, 550);
-  }, { passive: true });
-  const stopLp = () => clearTimeout(lp);
-  hojaBar.addEventListener('touchmove', stopLp, { passive: true });
-  hojaBar.addEventListener('touchend', stopLp, { passive: true });
-  hojaBar.addEventListener('touchcancel', stopLp, { passive: true });
+  // Mantener apretada una pestaña = su menú (también la que no se ve); arrastrarla = moverla (v0.0.35: tabDrag)
 }
 
 async function showFiles() {
@@ -4767,6 +4759,7 @@ $('btn-file-menu').addEventListener('click', () => {
     '-',
     { label: 'Importar .xlsx o .csv…', fn: pickImport },
     { label: 'Mis planillas', fn: showFiles },
+    ...(ixShown() ? [{ label: 'Índice de planillas', fn: openIndice }] : []),
     '-',
     { label: 'Configuración…', fn: showAjustes },
     ...(canOfferInstall() ? [{ label: 'Instalar como app…', fn: () => installApp({ openDialog, esc }) }] : []),
@@ -4820,7 +4813,7 @@ document.addEventListener('keydown', (e) => {
   const dialogOpen = !$('dialog').hidden; const menuOpen = !$('menu').hidden;
   if (e.key === 'Escape') {
     if (e.defaultPrevented) return; // ya lo usó un campo (por ejemplo, cancelar la edición de la celda)
-    if (menuOpen) { e.preventDefault(); closeMenu(); } else if (dialogOpen) { e.preventDefault(); closeDialog(); } else if (!cfg.hidden) { e.preventDefault(); closeConfig(); } else if (filesOpen()) { e.preventDefault(); hideFiles(); }
+    if (menuOpen) { e.preventDefault(); closeMenu(); } else if (dialogOpen) { e.preventDefault(); closeDialog(); } else if (!cfg.hidden) { e.preventDefault(); closeConfig(); } else if (filesOpen()) { e.preventDefault(); hideFiles(); } else if (ixOpen) { e.preventDefault(); closeIndice(); }
     return;
   }
   if (!sheet || dialogOpen || menuOpen) return;
@@ -4960,7 +4953,7 @@ function snack(text, actionLabel, onAction) {
   }
   // Con la hoja inferior abierta (por ejemplo, el panel de alineación), el aviso va arriba de ella y no la tapa (v0.0.15)
   const m = $('menu');
-  s.style.bottom = m.hidden ? '' : `${Math.round(m.offsetHeight) + 12}px`;
+  s.style.bottom = m.hidden ? snackLow() : `${Math.round(m.offsetHeight) + 12}px`;
   // …pero sin tapar la barra de vistas (v0.0.34: con la tira de planillas arriba queda más abajo)
   if (!m.hidden) {
     const vb = $('viewbar').getBoundingClientRect();
@@ -4970,6 +4963,18 @@ function snack(text, actionLabel, onAction) {
   s.classList.add('show');
   clearTimeout(snack.t);
   snack.t = setTimeout(() => s.classList.remove('show'), actionLabel ? 6000 : 2600);
+}
+// Sin la hoja inferior: arriba de las barras de abajo que se ven (pestañas de hojas y cálculos al pie, v0.0.35), así el
+// aviso no tapa las pestañas (con «Deshacer», el aviso recibe los toques)
+function snackLow() {
+  let top = Infinity;
+  for (const id of ['hojabar', 'statbar', 'grid-bar', 'ficha-bar']) {
+    const el = $(id);
+    if (!el || el.hidden || !el.offsetParent) continue;
+    top = Math.min(top, el.getBoundingClientRect().top);
+  }
+  const b = Math.round(window.innerHeight - top + 8);
+  return Number.isFinite(b) && b > 72 && b < window.innerHeight / 2 ? `${b}px` : '';
 }
 function hideSnack() { $('snackbar').classList.remove('show'); }
 $('snack-btn').addEventListener('pointerdown', (e) => e.preventDefault());
@@ -5379,6 +5384,7 @@ function fileBarInit(files) {
   for (const f of files || []) flFiles.set(f.id, { n: f.name, c: f.created || f.updated || 0, g: !!f.g });
 }
 setStoreWatch((file, id) => {
+  ixSoon(); // índice abierto: se pone al día (v0.0.35)
   if (!file) { if (flFiles.delete(id)) fileBarSoon(); return; }
   const cur = flFiles.get(id);
   if (!cur || cur.n !== file.name) { flFiles.set(id, { n: file.name, c: (cur && cur.c) || file.created || Date.now(), g: !!file.g }); fileBarSoon(); }
@@ -5387,11 +5393,12 @@ function paintFileBar(scroll = false) {
   if (!fileBar) return;
   if (!sheet || !prefOn(FILEBAR_KEY)) { fileBar.hidden = true; return; }
   if (!flFiles.has(sheet.id)) flFiles.set(sheet.id, { n: sheet.name, c: sheet.created || Date.now(), g: !!sheet.g });
-  const list = [...flFiles.entries()].sort((a, b) => a[1].c - b[1].c || (a[0] < b[0] ? -1 : 1));
+  const list = ordenar(flFiles.entries()); // orden propio de la tira (v0.0.35; sin él, el de creación)
   const box = fileBar.querySelector('.fl-tabs'); const left = box ? box.scrollLeft : 0;
   fileBar.hidden = false;
-  fileBar.innerHTML = `<div class="fl-tabs" role="tablist" aria-label="Planillas">${list.map(([id, x]) => {
-    const on = id === sheet.id; const n = on ? sheet.name : x.n;
+  const ix = ixShown() ? `<button class="fl fl-ix${ixOpen ? ' on' : ''}" type="button" role="tab" aria-selected="${ixOpen}" data-act="idx" title="Índice de planillas">Índice</button>` : '';
+  fileBar.innerHTML = `<div class="fl-tabs" role="tablist" aria-label="Planillas">${ix}${list.map(([id, x]) => {
+    const on = id === sheet.id && !ixOpen; const n = id === sheet.id ? sheet.name : x.n;
     return `<button class="fl${on ? ' on' : ''}${x.g ? ' g' : ''}" type="button" role="tab" aria-selected="${on}" data-id="${esc(id)}" title="${esc(n)}${x.g ? ' (hoja de Google)' : ''}">${esc(n)}</button>`;
   }).join('')}</div>`
     + '<button class="fl-add" type="button" data-act="new" aria-label="Planilla nueva" title="Planilla nueva">+</button>';
@@ -5404,36 +5411,26 @@ async function fileBarMenu(id) {
   if (f) fileMenu(f);
 }
 if (fileBar) {
-  let lp = 0; let lpDone = false;
   fileBar.addEventListener('click', async (e) => {
-    if (lpDone) { lpDone = false; return; }
     const b = e.target.closest('button');
     if (!b || !sheet) return;
-    if (b.dataset.act === 'new') { newSheetAsk(); return; }
+    if (b.dataset.act === 'idx') { if (!ixOpen) openIndice(); return; } // v0.0.35
+    if (b.dataset.act === 'new') { closeIndice(); newSheetAsk(); return; }
     const id = b.dataset.id;
     if (!id) return;
-    if (id === sheet.id) { fileBarMenu(id); return; }
+    if (id === sheet.id) { if (ixOpen) closeIndice(); else fileBarMenu(id); return; }
     const f = await getFile(id);
     if (!f) { flFiles.delete(id); paintFileBar(); snack('Esa planilla ya no está en este dispositivo'); return; }
     closeMenu();
     await openFile(f);
   });
   fileBar.addEventListener('contextmenu', (e) => {
-    const b = e.target.closest('.fl');
+    const b = e.target.closest('.fl[data-id]');
     if (!b) return;
     e.preventDefault();
     fileBarMenu(b.dataset.id);
   });
-  fileBar.addEventListener('touchstart', (e) => {
-    const b = e.target.closest('.fl');
-    clearTimeout(lp); lpDone = false;
-    if (!b) return;
-    lp = setTimeout(() => { lpDone = true; fileBarMenu(b.dataset.id); }, 550);
-  }, { passive: true });
-  const stopLp = () => clearTimeout(lp);
-  fileBar.addEventListener('touchmove', stopLp, { passive: true });
-  fileBar.addEventListener('touchend', stopLp, { passive: true });
-  fileBar.addEventListener('touchcancel', stopLp, { passive: true });
+  // Mantener apretada = menú; arrastrar = cambiar el orden (v0.0.35: tabDrag, más abajo)
 }
 
 // ---------- Configuración (⋮ → Configuración…; v0.0.27, por planilla desde la v0.0.34) ----------
@@ -5447,11 +5444,592 @@ function showAjustes() {
     + `<label class="aj-row"><input type="checkbox" id="aj-tira"${prefOn(FILEBAR_KEY) ? ' checked' : ''}><span><b>Tira de planillas arriba</b><br>`
     + '<small>Una pestaña por planilla, para pasar de una a otra con un toque.</small></span></label>'
     + `<label class="aj-row"><input type="checkbox" id="aj-fmt"${prefOn(FB_KEY) ? ' checked' : ''}><span><b>Barra de formatos</b> (Grilla)<br>`
-    + '<small>Copiar formato, negrita, colores, alineación, bordes, moneda y más, a un toque.</small></span></label>');
+    + '<small>Copiar formato, negrita, colores, alineación, bordes, moneda y más, a un toque.</small></span></label>'
+    + `<label class="aj-row"><input type="checkbox" id="aj-ix"${ixShown() ? ' checked' : ''}><span><b>Índice de planillas</b><br>`
+    + '<small>Pestaña «Índice» al principio de la tira (y en ⋮): todas las planillas con su vínculo, fechas y columnas propias.</small></span></label>'
+    + '<div class="aj-sec">Cálculos al pie de la Grilla (en este dispositivo)</div>'
+    + `<div id="aj-st">${stChecks()}</div>`);
+  stWire($('aj-st'));
+  $('aj-ix').addEventListener('change', (e) => { prefSet(IX_SHOW_KEY, e.target.checked); if (!e.target.checked) closeIndice(); paintFileBar(true); });
   $('aj-hojas').addEventListener('change', (e) => setMulti(e.target.checked));
   $('aj-tira').addEventListener('change', (e) => { prefSet(FILEBAR_KEY, e.target.checked); paintFileBar(true); });
   $('aj-fmt').addEventListener('change', (e) => { prefSet(FB_KEY, e.target.checked); applyFmtBar(); });
 }
+
+// ======================================================================================================================
+// v0.0.35: cálculos al pie de la Grilla, ordenar pestañas arrastrando e Índice de planillas
+// ======================================================================================================================
+
+// ---------- Cálculos al pie (v0.0.35) ----------
+// Como la barra de estado de Excel: con una o más celdas elegidas en la Grilla, abajo a la derecha se ven la Suma, el
+// Recuento y el Promedio (por defecto) de lo elegido. Tocar el pie = elegir cuáles se ven (también Recuento numérico,
+// Mínimo y Máximo), en ⋮ → Configuración… también. Lo elegido se recuerda si «Recordar» está activado (de cada
+// dispositivo, viene activado); si no, al abrir la app vuelven las de siempre. Números: lo escrito que es número (como en
+// el Reporte: «3,5», «50%»; «00123» es texto) y el resultado numérico de las fórmulas. Las fechas cuentan como texto.
+const ST_KEY = 'planillas-pie'; // funciones elegidas (de cada dispositivo), si se recuerdan
+const ST_MEM_KEY = 'planillas-pie-recordar'; // '0' = no recordar (al abrir la app, las de siempre)
+const ST_FUN = { suma: 'Suma', recuento: 'Recuento', promedio: 'Promedio', numeros: 'Recuento numérico', min: 'Mín', max: 'Máx' };
+const ST_DEF = ['suma', 'recuento', 'promedio'];
+const ST_AYUDA = {
+  suma: 'de los números', recuento: 'celdas con algo', promedio: 'de los números',
+  numeros: 'celdas con números', min: 'el número más chico', max: 'el número más grande',
+};
+let stFun = (() => {
+  if (!prefOn(ST_MEM_KEY)) return [...ST_DEF];
+  try { const a = JSON.parse(localStorage.getItem(ST_KEY)); if (Array.isArray(a)) return a.filter((k) => ST_FUN[k]); } catch { /* nada */ }
+  return [...ST_DEF];
+})();
+function stSave() {
+  try { if (prefOn(ST_MEM_KEY)) localStorage.setItem(ST_KEY, JSON.stringify(stFun)); else localStorage.removeItem(ST_KEY); } catch { /* nada */ }
+}
+const statBar = $('statbar'); const stBtn = $('st-btn');
+let stRaf = 0;
+const statSoon = () => { if (!stRaf) stRaf = requestAnimationFrame(() => { stRaf = 0; statPaint(); }); };
+const decOf = (x) => { const s = String(Number(x.toPrecision(12))); const m = /\.(\d+)$/.exec(s); return m && !/e/i.test(s) ? m[1].length : 0; };
+// Números y cantidades del rango elegido (solo las celdas con algo: con un rango enorme se recorren las celdas escritas)
+function statOf(R = rect()) {
+  const o = { n: 0, nn: 0, sum: 0, min: Infinity, max: -Infinity, d: 0 };
+  const one = (k) => {
+    const raw = sheet.cells[k];
+    if (raw == null || raw === '') return;
+    let x = null;
+    if (isFormula(raw)) {
+      const v = calcNow().get(k);
+      if (v === '' || v == null) return; // fórmula que da vacío (como en Excel, no cuenta)
+      if (typeof v === 'number' && Number.isFinite(v)) { x = v; o.d = Math.max(o.d, decOf(v)); }
+    } else {
+      if (!String(raw).trim()) return;
+      const t = toNumber(raw);
+      if (t) { x = t.n; o.d = Math.max(o.d, t.pct ? decOf(t.n) : decimals(raw)); }
+    }
+    o.n++;
+    if (x == null) return;
+    o.nn++; o.sum += x;
+    if (x < o.min) o.min = x;
+    if (x > o.max) o.max = x;
+  };
+  const area = (R.r2 - R.r1 + 1) * (R.c2 - R.c1 + 1);
+  const keys = Object.keys(sheet.cells);
+  if (area > keys.length) {
+    for (const k of keys) { const p = parseRef(k); if (p && inRect(p.r, p.c, R)) one(k); }
+  } else for (let r = R.r1; r <= R.r2; r++) for (let c = R.c1; c <= R.c2; c++) one(ref(r, c));
+  o.d = Math.min(o.d, 6);
+  return o;
+}
+// Partes que se ven («Suma: 15»), en el orden de siempre
+function statParts(o) {
+  const out = [];
+  for (const k of Object.keys(ST_FUN)) {
+    if (!stFun.includes(k)) continue;
+    let v = null;
+    if (k === 'recuento') v = o.n > 1 || o.nn ? o.n.toLocaleString('es-AR') : null; // una celda de texto: nada (como Excel)
+    else if (k === 'numeros') v = o.nn ? o.nn.toLocaleString('es-AR') : null;
+    else if (!o.nn) v = null;
+    else if (k === 'suma') v = fmtN(o.sum, o.d, o.d);
+    else if (k === 'promedio') v = fmtN(o.sum / o.nn, o.d, Math.max(o.d, 2));
+    else if (k === 'min') v = fmtN(o.min, o.d, o.d);
+    else if (k === 'max') v = fmtN(o.max, o.d, o.d);
+    if (v != null) out.push([ST_FUN[k], v]);
+  }
+  return out;
+}
+function statShow() {
+  if (!statBar) return;
+  statBar.hidden = !sheet || view !== 'tabla' || ixOpen;
+  if (!statBar.hidden) statPaint();
+}
+function statPaint() {
+  if (!statBar || statBar.hidden || !sheet) return;
+  const parts = statParts(statOf());
+  stBtn.innerHTML = parts.length
+    ? parts.map(([t, v]) => `<span class="st-p">${esc(t)}: <b>${esc(v)}</b></span>`).join('')
+    : `<span class="st-vacio">${stFun.length ? 'Σ' : 'Σ (sin cálculos elegidos)'}</span>`;
+  stBtn.title = parts.length ? parts.map(([t, v]) => `${t}: ${v}`).join(' · ') : 'Elegí celdas con números para ver la suma, el recuento y el promedio';
+}
+// Checkboxes de las funciones (en el diálogo del pie y en Configuración)
+const stChecks = () => Object.keys(ST_FUN).map((k) => `<label class="aj-row st-row"><input type="checkbox" data-st="${k}"${stFun.includes(k) ? ' checked' : ''}><span><b>${esc(ST_FUN[k])}</b> <small>(${esc(ST_AYUDA[k])})</small></span></label>`).join('')
+  + `<label class="aj-row"><input type="checkbox" data-st-mem="1"${prefOn(ST_MEM_KEY) ? ' checked' : ''}><span><b>Recordar lo elegido</b><br><small>Si está apagado, al abrir la app vuelven Suma, Recuento y Promedio.</small></span></label>`;
+function stWire(box) {
+  box.querySelectorAll('[data-st]').forEach((x) => x.addEventListener('change', () => {
+    const k = x.dataset.st;
+    stFun = stFun.filter((f) => f !== k);
+    if (x.checked) stFun.push(k);
+    stFun = Object.keys(ST_FUN).filter((f) => stFun.includes(f));
+    stSave(); statPaint();
+  }));
+  const m = box.querySelector('[data-st-mem]');
+  if (m) m.addEventListener('change', () => { prefSet(ST_MEM_KEY, m.checked); stSave(); });
+}
+function statMenu() {
+  openDialog('Cálculos al pie', `<p class="st-nota">Se ven abajo a la derecha al elegir celdas en la Grilla.</p>${stChecks()}`);
+  stWire($('dialog-body'));
+}
+if (stBtn) stBtn.addEventListener('click', statMenu);
+
+// ---------- Ordenar pestañas arrastrando (v0.0.35) ----------
+// Para la tira de planillas (arriba) y las pestañas de hojas (abajo). Con el mouse: apretar y arrastrar. Con el dedo:
+// mantener apretada la pestaña (se «levanta») y arrastrarla sin soltar; si se suelta sin moverla, se abre su menú, como
+// antes. Una raya marca dónde va a quedar; cerca de los bordes la tira se desliza sola. Pointer Events no sirve con el
+// dedo en una tira que se desliza (el navegador la toma para desplazarse): toques y mouse por separado, con
+// preventDefault en el touchmove (no pasivo) solo después de levantarla.
+function tabDrag(bar, itemSel, { long, drop, can = () => true }) {
+  let st = null; // { el, from, x0, y0, x, mode: 'wait' | 'armed' | 'drag', touch, timer, to, as }
+  let skipUntil = 0; let touchAt = 0;
+  const items = () => [...bar.querySelectorAll(itemSel)];
+  const strip = () => (st && st.el.parentElement) || bar;
+  function clearMarks() { bar.querySelectorAll('.ins-a, .ins-d, .alzada').forEach((x) => x.classList.remove('ins-a', 'ins-d', 'alzada')); }
+  function end(doDrop) {
+    if (!st) return;
+    const s = st; st = null;
+    clearTimeout(s.timer); clearInterval(s.as);
+    clearMarks(); document.body.classList.remove('tab-drag');
+    if (s.mode === 'drag') {
+      skipUntil = Date.now() + 300;
+      if (doDrop && s.to != null && s.to !== s.from) drop(s.el, s.from, s.to);
+    } else if (s.mode === 'armed' && doDrop) { skipUntil = Date.now() + 300; long(s.el); }
+  }
+  function begin(el, x, y, touch) {
+    end(false);
+    const list = items(); const from = list.indexOf(el);
+    if (from < 0) return;
+    st = { el, from, x0: x, y0: y, x, mode: 'wait', touch, to: null, as: 0 };
+    if (touch) st.timer = setTimeout(() => { if (st && st.mode === 'wait') { st.mode = 'armed'; el.classList.add('alzada'); } }, 450);
+  }
+  function target(x) {
+    const list = items();
+    let ins = list.length;
+    for (let i = 0; i < list.length; i++) { const r = list[i].getBoundingClientRect(); if (x < r.left + r.width / 2) { ins = i; break; } }
+    clearMarks();
+    st.el.classList.add('alzada');
+    const to = ins > st.from ? ins - 1 : ins;
+    st.to = to;
+    if (to !== st.from) { if (ins < list.length) list[ins].classList.add('ins-a'); else list[list.length - 1].classList.add('ins-d'); }
+  }
+  function startDrag() {
+    st.mode = 'drag'; clearTimeout(st.timer);
+    document.body.classList.add('tab-drag');
+    // Cerca de los bordes, la tira se desliza sola
+    st.as = setInterval(() => {
+      if (!st) return;
+      const sc = strip(); const r = sc.getBoundingClientRect();
+      const dx = st.x < r.left + 28 ? -10 : st.x > r.right - 28 ? 10 : 0;
+      if (dx) { sc.scrollLeft += dx; target(st.x); }
+    }, 30);
+    target(st.x);
+  }
+  function move(x, y) {
+    if (!st) return false;
+    st.x = x;
+    const far = Math.abs(x - st.x0) > 7 || Math.abs(y - st.y0) > 7;
+    if (st.mode === 'wait') {
+      if (!far) return false;
+      if (st.touch || !can()) { end(false); return false; } // con el dedo, moverse antes de levantarla = deslizar la tira
+      startDrag(); return true;
+    }
+    if (st.mode === 'armed') { if (!far) return true; if (!can()) { end(false); return false; } startDrag(); return true; }
+    target(x); return true;
+  }
+  bar.addEventListener('touchstart', (e) => {
+    touchAt = Date.now();
+    const el = e.target.closest(itemSel);
+    if (!el || e.touches.length > 1) { end(false); return; }
+    const t = e.touches[0]; begin(el, t.clientX, t.clientY, true);
+  }, { passive: true });
+  bar.addEventListener('touchmove', (e) => {
+    if (!st || !st.touch) return;
+    const t = e.touches[0];
+    if (move(t.clientX, t.clientY) && e.cancelable) e.preventDefault();
+  }, { passive: false });
+  bar.addEventListener('touchend', (e) => { touchAt = Date.now(); if (st && st.touch) { if (st.mode !== 'wait' && e.cancelable) e.preventDefault(); end(true); } }, { passive: false });
+  bar.addEventListener('touchcancel', () => end(false), { passive: true });
+  bar.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || Date.now() - touchAt < 900) return;
+    const el = e.target.closest(itemSel);
+    if (!el) return;
+    begin(el, e.clientX, e.clientY, false);
+  });
+  document.addEventListener('mousemove', (e) => { if (st && !st.touch && move(e.clientX, e.clientY)) e.preventDefault(); });
+  document.addEventListener('mouseup', () => { if (st && !st.touch) end(true); });
+  // Sin clic después de arrastrar o de mantener apretado; sin el menú del navegador al mantener apretado
+  bar.addEventListener('click', (e) => { if (Date.now() < skipUntil) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+  bar.addEventListener('contextmenu', (e) => { if (Date.now() - touchAt < 1500) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && st) { e.preventDefault(); end(false); } });
+}
+// Hojas: soltar = mover la hoja a ese lugar (con Deshacer, como Mover a la izquierda/derecha)
+function moveHojaTo(id, to) {
+  if (!sheet || isRO()) { if (sheet) roNotice(); return; }
+  const list = hojasOf(sheet);
+  const ids = list.map((x) => x.id);
+  const i = ids.indexOf(id);
+  if (i < 0 || to < 0 || to >= ids.length || i === to) return;
+  ids.splice(i, 1); ids.splice(to, 0, id);
+  const h = list[i];
+  bookDo(`Mover hoja «${h.n}»`, orderOps(list, ids), sheet.ha, { msg: `Hoja «${h.n}» movida` });
+}
+if (hojaBar) {
+  tabDrag(hojaBar, '.hj', {
+    can: () => !!sheet && multiOn() && !isRO() && hojasOf(sheet).length > 1,
+    long: (el) => { if (!sheet) return; if (el.dataset.h !== sheet.ha) goHoja(el.dataset.h); hojaMenu(el.dataset.h); },
+    drop: (el, from, to) => moveHojaTo(el.dataset.h, to),
+  });
+}
+// Planillas: el orden de la tira es de cada dispositivo (planillas-orden = [ids]); las que no están en la lista (nuevas,
+// llegadas de la nube) van al final, en el orden en que se crearon. El mismo orden usa el Índice.
+const ORDEN_KEY = 'planillas-orden';
+function ordenGet() { try { const a = JSON.parse(localStorage.getItem(ORDEN_KEY)); return Array.isArray(a) ? a : []; } catch { return []; } }
+function ordenSet(ids) { try { localStorage.setItem(ORDEN_KEY, JSON.stringify(ids)); } catch { /* nada */ } }
+// [id, { c: creada }] → ordenado como la tira
+function ordenar(entries) {
+  const pos = new Map(ordenGet().map((id, i) => [id, i]));
+  return [...entries].sort((a, b) => {
+    const pa = pos.has(a[0]) ? pos.get(a[0]) : Infinity; const pb = pos.has(b[0]) ? pos.get(b[0]) : Infinity;
+    if (pa !== pb) return pa - pb;
+    return a[1].c - b[1].c || (a[0] < b[0] ? -1 : 1);
+  });
+}
+function ordenAplicar(ids, msg) {
+  const prev = ordenGet();
+  ordenSet(ids);
+  paintFileBar(); if (ixOpen) ixPaint();
+  snack(msg, 'Deshacer', () => { ordenSet(prev); paintFileBar(); if (ixOpen) ixPaint(); });
+}
+function moveFileTo(id, to) {
+  const ids = ordenar([...flFiles.entries()]).map((x) => x[0]);
+  const i = ids.indexOf(id);
+  if (i < 0 || i === to) return;
+  ids.splice(i, 1); ids.splice(Math.max(0, Math.min(to, ids.length)), 0, id);
+  const n = (flFiles.get(id) || {}).n || '';
+  ordenAplicar(ids, `«${n}» movida en la tira`);
+}
+if (fileBar) {
+  tabDrag(fileBar, '.fl[data-id]', {
+    long: (el) => fileBarMenu(el.dataset.id),
+    drop: (el, from, to) => moveFileTo(el.dataset.id, to),
+  });
+}
+
+// ---------- Índice de planillas (v0.0.35) ----------
+// Una pestaña «Índice» al principio de la tira (y ⋮ → Índice de planillas): una tabla con una fila por planilla del
+// dispositivo, en el orden de la tira. Columnas del sistema (se actualizan solas): N.º, Nombre (editable: renombra la
+// planilla), Vínculo (Abrir), Hojas («3 Hojas», solo si tiene más de una), Creación, Última modificación y Ubicación.
+// Columnas propias, editables: Descripción y Etiqueta (vienen de entrada) y las que se agreguen; se renombran o borran
+// tocando su título. Buscador; tocar un título del sistema ordena la tabla (solo la vista) y «Usar este orden» lo pasa a
+// la tira; arrastrando ⠿ se cambia el orden de la tira. ⋮: agregar columna, ordenar, crear una planilla común con el
+// índice (para editarlo como cualquier otra) y ocultarlo. Mostrar u ocultar: ⋮ → Configuración… (de cada dispositivo).
+// Lo propio del índice (columnas y valores) es de cada dispositivo: planillas-indice = { cols: [{ id, n }], v: { [id]: { [col]: texto } } }.
+const IX_KEY = 'planillas-indice';
+const IX_SHOW_KEY = 'planillas-indice-ver'; // '0' = índice oculto
+const IX_COLS0 = [{ id: 'd', n: 'Descripción' }, { id: 'e', n: 'Etiqueta' }];
+const IX_SYS = { num: 'N.º', name: 'Nombre', link: 'Vínculo', hojas: 'Hojas', created: 'Creación', updated: 'Última modificación', loc: 'Ubicación' };
+let ixOpen = false;
+let ixFiles = []; // [{ id, name, created, updated, nh, loc, ro, g }]
+let ixSort = null; // { k: clave del sistema o 'u:<col>', dir: 1 | -1 } (solo la vista)
+const ixShown = () => prefOn(IX_SHOW_KEY);
+function ixData() {
+  let d = null;
+  try { d = JSON.parse(localStorage.getItem(IX_KEY)); } catch { d = null; }
+  if (!d || typeof d !== 'object') d = {};
+  if (!Array.isArray(d.cols)) d.cols = IX_COLS0.map((x) => ({ ...x }));
+  if (!d.v || typeof d.v !== 'object') d.v = {};
+  return d;
+}
+function ixPut(d) { try { localStorage.setItem(IX_KEY, JSON.stringify(d)); } catch { snack('No se pudo guardar el índice (sin lugar)'); } }
+const pad2 = (n) => String(n).padStart(2, '0');
+const fechaHora = (t) => { if (!t) return ''; const d = new Date(t); return `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}/${d.getFullYear()} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
+function ixLoc(f, info) {
+  if (f.g) return 'Hoja de Google';
+  if (!info) return 'Este dispositivo';
+  const sh = info.shared.get(f.id);
+  if (sh && sh.role !== 'owner') return `Compartida por ${sh.ownerName || 'otra persona'}`;
+  if (!info.ids.has(f.id)) return 'Este dispositivo';
+  return sh ? `Tu cuenta · compartida con ${personas(sh.n - 1)}` : 'Tu cuenta';
+}
+async function ixLoad() {
+  if (sheet) await flushNow();
+  const files = await listFiles();
+  const info = nubeInfo();
+  ixFiles = files.map((f) => ({ id: f.id, name: f.name, created: f.created || f.updated || 0, updated: f.updated || 0, nh: countHojas(f), loc: ixLoc(f, info), ro: myRole(f.id) === 'view', g: !!f.g }));
+  for (const f of ixFiles) { const x = flFiles.get(f.id); if (!x || x.n !== f.name) flFiles.set(f.id, { n: f.name, c: (x && x.c) || f.created, g: f.g }); }
+}
+const ixFold = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+function ixRows() {
+  const d = ixData();
+  const pos = new Map(ordenar(ixFiles.map((f) => [f.id, { c: f.created }])).map((x, i) => [x[0], i]));
+  let rows = ixFiles.map((f) => ({ ...f, num: pos.get(f.id) + 1, u: d.v[f.id] || {} }));
+  rows.sort((a, b) => a.num - b.num);
+  const q = ixFold($('ix-q').value.trim());
+  if (q) rows = rows.filter((r) => ixFold([r.name, r.loc, r.nh > 1 ? `${r.nh} hojas` : '', fechaHora(r.created), fechaHora(r.updated), ...d.cols.map((c) => r.u[c.id] || '')].join(' ')).includes(q));
+  if (ixSort) {
+    const { k, dir } = ixSort;
+    const key = (r) => (k.startsWith('u:') ? r.u[k.slice(2)] || '' : k === 'hojas' ? r.nh : r[k]);
+    rows.sort((a, b) => {
+      const x = key(a); const y = key(b);
+      if (typeof x === 'number' && typeof y === 'number') return (x - y) * dir || a.num - b.num;
+      if (x === '' || y === '') return (x === '' ? 1 : 0) - (y === '' ? 1 : 0) || a.num - b.num; // vacías al final
+      return cmpText(String(x), String(y)) * dir || a.num - b.num;
+    });
+  }
+  return { rows, cols: d.cols, filtered: !!q };
+}
+function ixPaint() {
+  if (!ixOpen) return;
+  const { rows, cols, filtered } = ixRows();
+  const arrow = (k) => (ixSort && ixSort.k === k ? (ixSort.dir > 0 ? ' ▲' : ' ▼') : '');
+  const th = (k, t, cls = '') => `<th class="ix-s${cls}" data-sort="${k}" title="Tocar para ordenar la tabla por «${esc(t)}»">${esc(t)}${arrow(k)}</th>`;
+  const head = '<tr><th class="ix-h" aria-label="Arrastrar para cambiar el orden"></th>'
+    + th('num', IX_SYS.num, ' ix-n') + th('name', IX_SYS.name) + `<th>${IX_SYS.link}</th>` + th('hojas', IX_SYS.hojas)
+    + th('created', IX_SYS.created) + th('updated', IX_SYS.updated) + th('loc', IX_SYS.loc)
+    + cols.map((c) => `<th class="ix-u" data-col="${esc(c.id)}" title="Tocar: ordenar, renombrar o borrar la columna">${esc(c.n)}${arrow(`u:${c.id}`)}</th>`).join('')
+    + '<th class="ix-add"><button class="ix-addc" type="button" data-act="addcol" aria-label="Agregar una columna" title="Agregar una columna">+</button></th></tr>';
+  const drag = !ixSort && !filtered;
+  const body = rows.map((r) => {
+    const on = sheet && r.id === sheet.id;
+    return `<tr data-id="${esc(r.id)}"${on ? ' class="on"' : ''}>`
+      + `<td class="ix-h${drag ? '' : ' off'}" title="${drag ? 'Arrastrar para cambiar el orden de la tira' : 'Sin orden ni búsqueda se puede arrastrar'}">⠿</td>`
+      + `<td class="ix-n">${r.num}</td>`
+      + `<td class="ix-name"><input class="ix-in" data-f="name" value="${esc(r.name)}"${r.ro ? ' readonly title="Solo podés verla: no se puede renombrar"' : ''} aria-label="Nombre de la planilla" autocomplete="off" spellcheck="false" enterkeyhint="done"></td>`
+      + `<td><button class="ix-open" type="button" data-act="open">${on ? 'Abierta ↩' : 'Abrir ↗'}</button></td>`
+      + `<td class="ix-c">${r.nh > 1 ? `${r.nh} Hojas` : ''}</td>`
+      + `<td class="ix-f">${esc(fechaHora(r.created))}</td><td class="ix-f">${esc(fechaHora(r.updated))}</td>`
+      + `<td class="ix-loc">${esc(r.loc)}</td>`
+      + cols.map((c) => `<td class="ix-u"><input class="ix-in" data-col="${esc(c.id)}" value="${esc(r.u[c.id] || '')}" aria-label="${esc(c.n)}" autocomplete="off" enterkeyhint="done"></td>`).join('')
+      + '<td></td></tr>';
+  }).join('');
+  const sc = $('ix-scroll'); const top = sc.scrollTop; const left = sc.scrollLeft;
+  $('ix-table').innerHTML = `<thead>${head}</thead><tbody>${body}</tbody>`;
+  sc.scrollTop = top; sc.scrollLeft = left;
+  $('ix-empty').hidden = rows.length > 0;
+  $('ix-empty').textContent = filtered ? 'Ninguna planilla coincide con la búsqueda.' : 'No hay planillas.';
+  const ord = $('ix-orden');
+  ord.hidden = !ixSort;
+  if (ixSort) {
+    const k = ixSort.k; const t = k.startsWith('u:') ? (cols.find((c) => c.id === k.slice(2)) || {}).n : IX_SYS[k];
+    ord.innerHTML = `<span>Ordenado por «${esc(t || '')}» ${ixSort.dir > 0 ? '▲' : '▼'}</span>`
+      + '<button class="text-btn" type="button" data-act="usar">Usar este orden en las pestañas</button>'
+      + '<button class="text-btn" type="button" data-act="quitar">Quitar orden</button>';
+  }
+  const n = ixFiles.length;
+  $('ix-bar').textContent = `${n} ${n === 1 ? 'planilla' : 'planillas'}${filtered ? ` · ${rows.length} con la búsqueda` : ''} · El orden es el de la tira de arriba (⠿ para cambiarlo).`;
+}
+async function openIndice() {
+  if (!ixShown()) { snack('El índice está oculto: ⋮ → Configuración… → Índice de planillas'); return; }
+  commit(); histRecord(); brushStop(false); acHide(); closeConfig(); closeMenu();
+  if (!$('files').hidden) hideFiles();
+  ixOpen = true;
+  document.body.classList.add('idx-on');
+  $('indice').hidden = false;
+  statShow();
+  paintFileBar(true);
+  await ixLoad();
+  ixPaint();
+}
+function closeIndice(repaint = true) {
+  if (!ixOpen) return;
+  const a = document.activeElement;
+  if (a && a.closest && a.closest('#indice')) a.blur(); // guarda lo que se estaba escribiendo
+  ixOpen = false;
+  document.body.classList.remove('idx-on');
+  $('indice').hidden = true;
+  if (repaint) { paintFileBar(true); if (sheet) applyView(); }
+}
+// Recarga el índice cuando cambia algo (guardado, nube), salvo mientras se escribe en él
+let ixT = 0;
+const ixSoon = () => { if (!ixOpen) return; clearTimeout(ixT); ixT = setTimeout(async () => { if (!ixOpen) return; const a = document.activeElement; if (a && a.closest && a.closest('#indice') && a.tagName === 'INPUT') { ixSoon(); return; } await ixLoad(); ixPaint(); }, 400); };
+// Nombre nuevo de una planilla (sin preguntar; desde el índice)
+async function setFileName(id, name) {
+  name = String(name || '').trim();
+  if (!name) return false;
+  if (myRole(id) === 'view') { roNotice(); return false; }
+  if (sheet && id === sheet.id) { if (sheet.name === name) return false; sheet.name = name; save(); await flushNow(); setTitle(); } else {
+    const full = await getFile(id);
+    if (!full || full.name === name) return false;
+    full.name = name; full.updated = Date.now(); await putFile(full);
+  }
+  return true;
+}
+const ixEl = $('indice');
+ixEl.addEventListener('change', async (e) => {
+  const inp = e.target.closest('.ix-in');
+  if (!inp) return;
+  const id = inp.closest('tr').dataset.id;
+  if (inp.dataset.f === 'name') {
+    const f = ixFiles.find((x) => x.id === id);
+    const v = inp.value.trim();
+    if (!v) { inp.value = f ? f.name : ''; snack('El nombre no puede quedar vacío'); return; }
+    if (await setFileName(id, v)) { if (f) f.name = v; snack(`Planilla renombrada: «${v}»`); }
+    return;
+  }
+  const d = ixData(); const col = inp.dataset.col;
+  const u = d.v[id] || (d.v[id] = {});
+  if (inp.value.trim()) u[col] = inp.value; else delete u[col];
+  if (!Object.keys(u).length) delete d.v[id];
+  ixPut(d);
+});
+ixEl.addEventListener('keydown', (e) => {
+  const inp = e.target.closest('.ix-in');
+  if (!inp) return;
+  if (e.key === 'Enter') { e.preventDefault(); inp.blur(); }
+  else if (e.key === 'Escape') {
+    const id = inp.closest('tr').dataset.id;
+    const f = ixFiles.find((x) => x.id === id);
+    inp.value = inp.dataset.f === 'name' ? (f ? f.name : '') : (ixData().v[id] || {})[inp.dataset.col] || '';
+    e.preventDefault(); e.stopPropagation(); inp.blur();
+  }
+});
+ixEl.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-act], [data-sort], th.ix-u');
+  if (!b) return;
+  const act = b.dataset.act;
+  if (act === 'open') {
+    const id = b.closest('tr').dataset.id;
+    if (sheet && id === sheet.id) { closeIndice(); return; }
+    const f = await getFile(id);
+    if (!f) { snack('Esa planilla ya no está en este dispositivo'); ixSoon(); return; }
+    closeIndice(false);
+    await openFile(f);
+    return;
+  }
+  if (act === 'addcol') { ixAddCol(); return; }
+  if (act === 'usar') { ixUseOrder(); return; }
+  if (act === 'quitar') { ixSort = null; ixPaint(); return; }
+  if (b.dataset.sort) { ixToggleSort(b.dataset.sort); return; }
+  if (b.matches('th.ix-u')) ixColMenu(b.dataset.col);
+});
+function ixToggleSort(k) {
+  if (k === 'num') { ixSort = null; ixPaint(); return; }
+  ixSort = !ixSort || ixSort.k !== k ? { k, dir: 1 } : ixSort.dir > 0 ? { k, dir: -1 } : null;
+  ixPaint();
+}
+function ixUseOrder() {
+  if (!ixSort) return;
+  const keep = $('ix-q').value; $('ix-q').value = '';
+  const ids = ixRows().rows.map((r) => r.id);
+  $('ix-q').value = keep;
+  ixSort = null;
+  ordenAplicar(ids, 'Las pestañas quedaron en el orden del índice');
+}
+function ixSortTabs(k, dir = 1) { ixSort = { k, dir }; ixUseOrder(); }
+async function ixAddCol() {
+  const d = ixData();
+  const n = await ask({ title: 'Columna nueva del índice', text: 'Nombre de la columna:', input: `Columna ${d.cols.length + 1}`, ok: 'Agregar' });
+  if (n == null || !n.trim()) return;
+  d.cols.push({ id: `c${Date.now().toString(36)}`, n: n.trim().slice(0, 40) });
+  ixPut(d); ixPaint();
+  const sc = $('ix-scroll'); sc.scrollLeft = sc.scrollWidth;
+}
+function ixColMenu(colId) {
+  const d = ixData(); const c = d.cols.find((x) => x.id === colId);
+  if (!c) return;
+  const i = d.cols.indexOf(c);
+  const k = `u:${colId}`;
+  showMenu(`Columna «${c.n}»`, [
+    { label: ixSort && ixSort.k === k && ixSort.dir > 0 ? 'Ordenar Z → A' : 'Ordenar A → Z', fn: () => { ixSort = { k, dir: ixSort && ixSort.k === k && ixSort.dir > 0 ? -1 : 1 }; ixPaint(); } },
+    { label: 'Renombrar…', fn: async () => { const n = await ask({ title: 'Renombrar columna', text: 'Nombre:', input: c.n, ok: 'Guardar' }); if (n == null || !n.trim()) return; const d2 = ixData(); const x = d2.cols.find((y) => y.id === colId); if (x) { x.n = n.trim().slice(0, 40); ixPut(d2); ixPaint(); } } },
+    { label: '← Mover a la izquierda', disabled: i <= 0, fn: () => ixMoveCol(colId, -1) },
+    { label: 'Mover a la derecha →', disabled: i >= d.cols.length - 1, fn: () => ixMoveCol(colId, 1) },
+    { label: 'Borrar la columna…', danger: true, fn: () => ixDelCol(colId) },
+  ]);
+}
+function ixMoveCol(colId, dlt) {
+  const d = ixData(); const i = d.cols.findIndex((x) => x.id === colId); const j = i + dlt;
+  if (i < 0 || j < 0 || j >= d.cols.length) return;
+  [d.cols[i], d.cols[j]] = [d.cols[j], d.cols[i]];
+  ixPut(d); ixPaint();
+}
+async function ixDelCol(colId) {
+  const d = ixData(); const c = d.cols.find((x) => x.id === colId);
+  if (!c) return;
+  const used = Object.values(d.v).filter((u) => u[colId]).length;
+  const ok = await ask({ title: `¿Borrar la columna «${c.n}»?`, text: used ? `Tiene datos en ${used === 1 ? '1 planilla' : `${used} planillas`}. Las planillas no se tocan.` : 'Está vacía. Las planillas no se tocan.', ok: 'Borrar', danger: true });
+  if (!ok) return;
+  const prev = JSON.parse(JSON.stringify(d));
+  d.cols = d.cols.filter((x) => x.id !== colId);
+  for (const u of Object.values(d.v)) delete u[colId];
+  if (ixSort && ixSort.k === `u:${colId}`) ixSort = null;
+  ixPut(d); ixPaint();
+  snack(`Columna «${c.n}» borrada`, 'Deshacer', () => { ixPut(prev); ixPaint(); });
+}
+// Planilla común con el índice: para editarlo, filtrarlo o exportarlo como cualquier otra (no se actualiza sola)
+async function ixToSheet() {
+  await ixLoad();
+  const d = ixData();
+  const rows = ordenar(ixFiles.map((f) => [f.id, { c: f.created }])).map((x) => ixFiles.find((f) => f.id === x[0]));
+  const head = [IX_SYS.num, IX_SYS.name, IX_SYS.hojas, IX_SYS.created, IX_SYS.updated, IX_SYS.loc, ...d.cols.map((c) => c.n)];
+  const now = Date.now();
+  const f = blankFile(`Índice de planillas ${fechaHora(now).slice(0, 10)}`);
+  head.forEach((t, c) => { f.cells[ref(0, c)] = t; f.styles[ref(0, c)] = { b: 1 }; });
+  rows.forEach((r, i) => {
+    const u = d.v[r.id] || {};
+    const vals = [String(i + 1), r.name, r.nh > 1 ? `${r.nh} Hojas` : '', fechaHora(r.created), fechaHora(r.updated), r.loc, ...d.cols.map((c) => u[c.id] || '')];
+    vals.forEach((v, c) => { if (v !== '') f.cells[ref(i + 1, c)] = v; });
+  });
+  f.rows = Math.max(f.rows, rows.length + 5); f.cols = Math.max(f.cols, head.length + 1);
+  f.colW = { 1: 160, 3: 130, 4: 130, 5: 150 };
+  f.view = 'reporte';
+  await addFile(f);
+  closeIndice(false);
+  await openFile(f);
+  snack('Planilla creada con el índice (es una copia: no se actualiza sola)');
+}
+function ixMenu() {
+  showMenu('Índice de planillas', [
+    { label: 'Agregar una columna…', fn: ixAddCol },
+    '-',
+    { label: 'Ordenar las pestañas por nombre (A → Z)', fn: () => ixSortTabs('name') },
+    { label: 'Ordenar las pestañas por creación (la más vieja primero)', fn: () => ixSortTabs('created') },
+    { label: 'Ordenar las pestañas por modificación (la más nueva primero)', fn: () => ixSortTabs('updated', -1) },
+    '-',
+    { label: 'Crear una planilla con el índice (copia editable)', fn: ixToSheet },
+    { label: 'Ocultar el índice', fn: () => { prefSet(IX_SHOW_KEY, false); closeIndice(); paintFileBar(); snack('Índice oculto (se vuelve a mostrar en ⋮ → Configuración…)'); } },
+    { label: 'Cerrar el índice', fn: () => closeIndice() },
+  ]);
+}
+$('ix-more').addEventListener('click', ixMenu);
+$('ix-q').addEventListener('input', () => ixPaint());
+$('ix-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('ix-q').blur(); } });
+$('ix-orden').addEventListener('click', (e) => { const b = e.target.closest('[data-act]'); if (!b) return; if (b.dataset.act === 'usar') ixUseOrder(); else { ixSort = null; ixPaint(); } });
+// Arrastrar filas por ⠿ (con mouse o con el dedo, sin esperar: el ⠿ no desliza la tabla)
+(() => {
+  let dr = null; // { tr, id, y, to, rows }
+  const tb = () => $('ix-table').tBodies[0];
+  function mark(y) {
+    const rows = [...tb().rows];
+    let ins = rows.length;
+    for (let i = 0; i < rows.length; i++) { const r = rows[i].getBoundingClientRect(); if (y < r.top + r.height / 2) { ins = i; break; } }
+    rows.forEach((r) => r.classList.remove('ins-a', 'ins-d'));
+    const from = rows.indexOf(dr.tr);
+    const to = ins > from ? ins - 1 : ins;
+    dr.to = to;
+    if (to !== from) { if (ins < rows.length) rows[ins].classList.add('ins-a'); else rows[rows.length - 1].classList.add('ins-d'); }
+    const sc = $('ix-scroll'); const R = sc.getBoundingClientRect();
+    if (y < R.top + 40) sc.scrollTop -= 12; else if (y > R.bottom - 30) sc.scrollTop += 12;
+  }
+  function finish(ok) {
+    if (!dr) return;
+    const d = dr; dr = null;
+    [...tb().rows].forEach((r) => r.classList.remove('ins-a', 'ins-d', 'alzada'));
+    document.body.classList.remove('tab-drag');
+    if (!ok) return;
+    const ids = [...tb().rows].map((r) => r.dataset.id);
+    const from = ids.indexOf(d.id);
+    if (d.to == null || d.to === from) return;
+    ids.splice(from, 1); ids.splice(d.to, 0, d.id);
+    const f = ixFiles.find((x) => x.id === d.id);
+    ordenAplicar(ids, `«${f ? f.name : ''}» movida`);
+  }
+  ixEl.addEventListener('pointerdown', (e) => {
+    const h = e.target.closest('td.ix-h');
+    if (!h || h.classList.contains('off') || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    e.preventDefault();
+    const tr = h.closest('tr');
+    dr = { tr, id: tr.dataset.id, to: null };
+    tr.classList.add('alzada'); document.body.classList.add('tab-drag');
+    try { h.setPointerCapture(e.pointerId); } catch { /* nada */ }
+  });
+  ixEl.addEventListener('pointermove', (e) => { if (dr) { e.preventDefault(); mark(e.clientY); } });
+  ixEl.addEventListener('pointerup', () => finish(true));
+  ixEl.addEventListener('pointercancel', () => finish(false));
+})();
 
 async function start() {
   try { await recoverPending(); } catch { /* sin copia pendiente */ }
