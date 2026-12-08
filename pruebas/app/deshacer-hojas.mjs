@@ -109,7 +109,7 @@ check('duplicar', (await A.tabs()) === 'Hoja1 Ventas [Ventas (2)]' && (await A.t
 await A.undo();
 check('↶: la copia se va (se vuelve a Ventas)', (await A.tabs()) === 'Hoja1 [Ventas]', await A.tabs());
 // 6) Insertar una fila en Ventas: la fórmula de la Hoja1 se corre; ↶ en Ventas la vuelve (v0.0.31)
-await A.go('A1'); await A.tap('#btn-more'); await A.menuItem('Insertar fila arriba'); await wait(300);
+await A.go('A1'); await A.tap('#btn-more'); await A.menuItem('Insertar filas arriba').then(async (r) => { await new Promise((ok) => setTimeout(ok, 150)); await P.evaluate(() => { const i = document.getElementById('dialog-input'); if (i) [...document.querySelectorAll('#dialog-actions button')].pop().click(); }); await new Promise((ok) => setTimeout(ok, 150)); return r; }); await wait(300);
 check('insertar arriba en Ventas: la Hoja1 apunta a B2', (await A.cell('Hoja1', 'A2')) === '=Ventas!B2*2', await A.cell('Hoja1', 'A2'));
 await A.undo();
 check('↶: la fórmula de la Hoja1 vuelve a B1', (await A.cell('Hoja1', 'A2')) === '=Ventas!B1*2' && (await A.td(0, 1)) === '5', await A.cell('Hoja1', 'A2'));

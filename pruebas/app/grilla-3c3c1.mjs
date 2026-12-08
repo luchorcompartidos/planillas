@@ -193,6 +193,7 @@ await page.$eval(td(0, 0), (x) => x.dispatchEvent(new MouseEvent('contextmenu', 
 await wait(250);
 const ins = await page.evaluate(() => { const b = [...document.querySelectorAll('#menu-items button')].find((x) => /Insertar.*fila.*arriba/i.test(x.textContent)); if (!b) return [...document.querySelectorAll('#menu-items button')].map((x) => x.textContent).join(' | '); b.click(); return true; });
 await wait(400);
+await page.evaluate(() => { const i = document.getElementById('dialog-input'); if (i) [...document.querySelectorAll('#dialog-actions button')].pop().click(); }); await wait(300); // v0.1.1: cuántas (1)
 check('insertar una fila arriba con muchas filas', ins === true, String(ins));
 await setName('B2501');
 check('lo escrito en B2500 bajó a B2501', await page.$eval(td(2500, 1), (x) => x.textContent).catch(() => '') === 'nuevo');

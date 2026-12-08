@@ -301,7 +301,7 @@ G.batches = [];
 G.writes = [];
 const before = JSON.stringify(Object.keys(S().cells).sort());
 await W.go('A2');
-check('menú de la fila 2: Insertar fila arriba', await W.rowMenu(1, 'Insertar fila arriba'));
+check('menú de la fila 2: Insertar fila arriba', await W.rowMenu(1, 'Insertar filas arriba').then(async (r) => { await new Promise((ok) => setTimeout(ok, 150)); await W.page.evaluate(() => { const i = document.getElementById('dialog-input'); if (i) [...document.querySelectorAll('#dialog-actions button')].pop().click(); }); await new Promise((ok) => setTimeout(ok, 150)); return r; }));
 await wait(2000);
 const ins = G.batches.flat();
 check('insertDimension ROWS 1..2 (y la fila nueva en blanco y de alto normal)', ins[0] && ins[0].insertDimension && ins[0].insertDimension.range.dimension === 'ROWS' && ins[0].insertDimension.range.startIndex === 1 && ins.some((q) => q.updateCells && q.updateCells.range && q.updateCells.fields === 'userEnteredFormat') && ins.some((q) => q.updateDimensionProperties && q.updateDimensionProperties.properties.pixelSize === 21), JSON.stringify(ins));
@@ -319,7 +319,7 @@ check('Google como al principio', JSON.stringify(Object.keys(S().cells).sort()) 
 check('sin celdas mandadas', G.writes.length === 0, JSON.stringify(G.writes));
 G.batches = [];
 // Borrar la fila 3 (Café) y Rehacer/Deshacer
-await W.rowMenu(2, 'Borrar fila 3'); await wait(2000);
+await W.rowMenu(2, 'Eliminar fila 3'); await wait(2000);
 check('borrar fila 3 → deleteDimension 2', G.batches.flat().some((q) => q.deleteDimension && q.deleteDimension.range.startIndex === 2) && !Object.values(S().cells).some((c) => c.u && c.u.stringValue === 'Café'), JSON.stringify(G.batches));
 G.batches = [];
 await W.gridKey('z', ['Control']); await wait(2500);
@@ -331,14 +331,14 @@ f = await W.gfile();
 check('y queda estable', G.writes.length === 0 && G.batches.length === 0 && f.cells.A3 === 'Café', JSON.stringify([G.writes, G.batches]));
 
 // ---------- 6. Columnas ----------
-await W.colMenu(1, 'Insertar columna a la izquierda'); await wait(2000);
+await W.colMenu(1, 'Insertar columnas a la izquierda').then(async (r) => { await new Promise((ok) => setTimeout(ok, 150)); await W.page.evaluate(() => { const i = document.getElementById('dialog-input'); if (i) [...document.querySelectorAll('#dialog-actions button')].pop().click(); }); await new Promise((ok) => setTimeout(ok, 150)); return r; }); await wait(2000);
 check('insertar columna B → insertDimension COLUMNS 1', G.batches.flat().some((q) => q.insertDimension && q.insertDimension.range.dimension === 'COLUMNS' && q.insertDimension.range.startIndex === 1), JSON.stringify(G.batches));
 check('en Google: Precio en C1, combinada E1:F1, =C2*2 en D2, ancho 150 en C', mcell('C1')?.u?.stringValue === 'Precio' && S().merges[0].startColumnIndex === 4 && mcell('D2')?.u?.formulaValue === '=C2*2' && S().cpx[2] === 150, JSON.stringify([S().merges, mcell('D2'), S().cpx]));
 G.batches = []; G.writes = [];
 await W.syncNow();
 f = await W.gfile();
 check('estable con la columna nueva', G.writes.length === 0 && G.batches.length === 0 && f.cells.D2 === '=C2*2' && JSON.stringify(f.merges) === '["E1:F1"]', JSON.stringify([G.writes, f.cells.D2, f.merges]));
-await W.colMenu(1, 'Borrar columna B'); await wait(2000);
+await W.colMenu(1, 'Eliminar columna B'); await wait(2000);
 check('borrar columna B → deleteDimension COLUMNS', G.batches.flat().some((q) => q.deleteDimension && q.deleteDimension.range.dimension === 'COLUMNS') && mcell('B1')?.u?.stringValue === 'Precio', JSON.stringify(G.batches));
 G.batches = []; G.writes = [];
 

@@ -47,7 +47,7 @@ import { APP_VERSION, CHANGELOG_URL, getLatestRelease, isNewer, formatDate } fro
 import {
   initNative, isNative, setStatusBar, minimizeApp, deviceInfo, deliverFile, clipboardWrite, clipboardRead, canShareText, shareText, onAppLink,
 } from './native.js';
-import { colName, parseRef, ref, isNum, parseRange, rangeName, dateSerial } from './refs.js';
+import { colName, parseRef, ref, isNum, parseRange, rangeName, dateSerial, serialDate } from './refs.js';
 import {
   makeBook, isFormula, displayValue, valueText, shiftRefs, offsetRefs, FUNCS, FErr, autoNf, dateLook, moveRefs, scopeFor, renameSheetRefs, dropSheetRefs,
   quoteSheet, transposeRefs,
@@ -234,6 +234,7 @@ function flushNow() {
 }
 // Al salir de la app o cerrar la pestaña: copia sincrónica (por si IndexedDB no llega) y guardado
 function onLeave() {
+  posSave(); // v0.1.1
   commit();
   if (dirty && sheet) savePending(toStored(sheet));
   flushNow();
@@ -336,7 +337,10 @@ function stepHist(back) {
   }
   (back ? h.redo : h.undo).push(e);
   save(); hQueued = false; clearTimeout(hTimer); // lo deshecho no es un cambio nuevo para el historial
-  if (gid && !skipped) gStruct(gid, back ? { ...e.gop, delta: -e.gop.delta } : e.gop);
+  if (gid && !skipped) {
+    const L = Array.isArray(e.gop) ? e.gop : [e.gop];
+    for (const o of back ? L.slice().reverse().map((x) => ({ ...x, delta: -x.delta })) : L) gStruct(gid, o);
+  }
   refresh();
   // En la Grilla, la celda activa va a lo deshecho (la primera celda tocada)
   if (view === 'tabla') {
@@ -392,11 +396,13 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ---------- Filas y columnas en el medio ----------
-// Inserta (delta +1) o borra (delta -1) en la posición "at" del eje 'r' (filas) o 'c' (columnas).
-// Al borrar, el tamaño de la grilla no cambia (como en Excel); al insertar crece en uno.
-// El contenido, el formato y los anchos/altos se mueven juntos.
+// Inserta (delta > 0: esa cantidad antes de «at») o elimina (delta < 0: esa cantidad desde «at») en el eje 'r' (filas)
+// o 'c' (columnas). El contenido, el formato y los anchos/altos se mueven juntos.
+// v0.1.1: varias de una vez, y Eliminar achica la grilla (antes el tamaño quedaba igual, como en Excel, y eliminar filas
+// o columnas vacías del final no hacía nada visible). Al insertar crece en la cantidad insertada.
 function shift(axis, at, delta) {
-  const move = (x) => (delta < 0 && x === at ? null : (delta > 0 ? x >= at : x > at) ? x + delta : x);
+  const n = Math.abs(delta) || 1; const d = delta < 0 ? -1 : 1;
+  const move = (x) => (d < 0 ? (x < at ? x : x < at + n ? null : x - n) : (x >= at ? x + n : x));
   const byCell = (obj) => {
     const out = {};
     for (const [k, v] of Object.entries(obj || {})) {
@@ -413,44 +419,69 @@ function shift(axis, at, delta) {
     for (const [k, v] of Object.entries(obj || {})) { const x = move(+k); if (x != null) out[x] = v; }
     return out;
   };
+  // Referencias de fórmulas: de a una (insertar o eliminar «at» n veces da lo mismo que n de una vez)
+  const refs = (v, sc) => { let x = v; for (let i = 0; i < n; i++) x = shiftRefs(x, axis, at, d, sc); return x; };
   sheet.cells = byCell(sheet.cells);
-  // Las fórmulas siguen a sus celdas (v0.0.18): A5 pasa a A6 al insertar arriba; la de una fila borrada da #¡REF!
+  // Las fórmulas siguen a sus celdas (v0.0.18): A5 pasa a A6 al insertar arriba; la de una fila eliminada da #¡REF!
   const hn = hojaName();
-  for (const [k, v] of Object.entries(sheet.cells)) if (isFormula(v)) sheet.cells[k] = shiftRefs(v, axis, at, delta, scopeFor(hn));
-  otherFormulas((v) => shiftRefs(v, axis, at, delta, scopeFor(hn, true))); // =Hoja1!A5 desde otra hoja (v0.0.28)
+  for (const [k, v] of Object.entries(sheet.cells)) if (isFormula(v)) sheet.cells[k] = refs(v, scopeFor(hn));
+  otherFormulas((v) => refs(v, scopeFor(hn, true))); // =Hoja1!A5 desde otra hoja (v0.0.28)
   sheet.styles = byCell(sheet.styles);
   if (axis === 'r') sheet.rowH = byIndex(sheet.rowH); else { sheet.colW = byIndex(sheet.colW); shiftVista(move); if (sheet.tipos) sheet.tipos = byIndex(sheet.tipos); }
-  // Celdas combinadas (v0.0.25): insertar dentro agranda, borrar achica; la que queda de una sola celda se va
+  // Celdas combinadas (v0.0.25): insertar dentro agranda, eliminar achica; la que queda de una sola celda se va
   if (mergesOf().length) {
     const k1 = axis === 'r' ? 'r1' : 'c1'; const k2 = axis === 'r' ? 'r2' : 'c2';
-    const out = [];
-    for (const M of mergesOf()) {
-      let a = M[k1]; let b = M[k2];
-      if (delta > 0) { if (at <= a) { a++; b++; } else if (at <= b) b++; } else if (at < a) { a--; b--; } else if (at <= b) b--;
-      const N = { ...M, [k1]: a, [k2]: b };
-      if (a <= b && (N.r2 > N.r1 || N.c2 > N.c1)) out.push(rangeName(N));
+    let list = mergesOf().map((M) => ({ ...M }));
+    for (let i = 0; i < n; i++) {
+      const out = [];
+      for (const M of list) {
+        let a = M[k1]; let b = M[k2];
+        if (d > 0) { if (at <= a) { a++; b++; } else if (at <= b) b++; } else if (at < a) { a--; b--; } else if (at <= b) b--;
+        if (a <= b) out.push({ ...M, [k1]: a, [k2]: b });
+      }
+      list = out;
     }
-    sheet.merges = out;
+    sheet.merges = list.filter((N) => N.r2 > N.r1 || N.c2 > N.c1).map(rangeName);
   }
-  // Insertar o borrar dentro de lo inmovilizado lo agranda o achica (como Excel)
+  // Insertar o eliminar dentro de lo inmovilizado lo agranda o achica (como Excel)
   const fz = sheet.frz && (sheet.frz[axis] | 0);
-  if (fz && at < fz) sheet.frz = { ...sheet.frz, [axis]: Math.max(0, fz + delta) };
-  if (delta > 0) { if (axis === 'r') sheet.rows++; else sheet.cols++; }
+  if (fz && at < fz) sheet.frz = { ...sheet.frz, [axis]: Math.max(0, d > 0 ? fz + n : fz - (Math.min(fz, at + n) - at)) };
+  const k = axis === 'r' ? 'rows' : 'cols';
+  sheet[k] = Math.max(1, sheet[k] + d * n);
 }
-// Insertar o borrar con Deshacer (v0.0.33: en una hoja de Google, también se inserta o borra en Google, así allá se corre
-// todo, hasta lo que la app no ve; el paso guarda la operación para hacer la contraria al deshacer)
+// Insertar o eliminar con Deshacer (v0.0.33: en una hoja de Google, también se inserta o elimina en Google, así allá se
+// corre todo, hasta lo que la app no ve; el paso guarda las operaciones para hacer las contrarias al deshacer). Google
+// recibe operaciones de a una fila o columna (v0.1.1: «n» seguidas).
 function structOp(text, axis, at, delta) {
   const gid = sheet && sheet.g && gs ? sheet.id : null;
+  const n = Math.abs(delta) || 1; const d = delta < 0 ? -1 : 1;
   if (gid) gs.holdOn(gid);
   let did = false;
-  const e = withUndo(text, () => { shift(axis, at, delta); did = true; });
-  if (did && e) e.gop = { axis, at, delta };
-  if (gid) { if (did) gStruct(gid, { axis, at, delta }); else gs.holdOff(gid); }
+  const e = withUndo(text, () => { shift(axis, at, d * n); did = true; });
+  const ops = Array.from({ length: n }, () => ({ axis, at, delta: d }));
+  if (did && e) e.gop = n === 1 ? ops[0] : ops;
+  if (gid) { if (did) for (const o of ops) gStruct(gid, o); else gs.holdOff(gid); }
 }
-const insertRow = (at) => structOp(`Fila insertada (${at + 1})`, 'r', at, 1);
-const insertCol = (at) => structOp(`Columna insertada (${colName(at)})`, 'c', at, 1);
-const deleteRow = (at) => structOp(`Fila ${at + 1} borrada`, 'r', at, -1);
-const deleteCol = (at) => structOp(`Columna ${colName(at)} borrada`, 'c', at, -1);
+// Cuántas filas o columnas insertar (v0.1.1): se pregunta, con lo elegido como cantidad propuesta (como Excel)
+const MAX_INS = 1000;
+async function askCount(title, def) {
+  const v = await ask({ title, text: `Cantidad (de 1 a ${MAX_INS}).`, input: String(def), ok: 'Insertar', numeric: true });
+  if (v == null) return 0;
+  const k = Math.round(parseFloat(String(v).replace(',', '.')));
+  if (!(k >= 1)) { snack('Escribí una cantidad (1 o más)'); return 0; }
+  return Math.min(k, MAX_INS);
+}
+async function insertRows(at, def = 1, title = 'Insertar filas') {
+  const n = await askCount(title, def);
+  if (n) structOp(n === 1 ? `Fila insertada (${at + 1})` : `${n} filas insertadas (${at + 1}:${at + n})`, 'r', at, n);
+}
+async function insertCols(at, def = 1, title = 'Insertar columnas') {
+  const n = await askCount(title, def);
+  if (n) structOp(n === 1 ? `Columna insertada (${colName(at)})` : `${n} columnas insertadas (${colName(at)}:${colName(at + n - 1)})`, 'c', at, n);
+}
+// Eliminar = sacar las filas o columnas de la hoja (lo de abajo o a la derecha se corre). Borrar = vaciar el contenido.
+const deleteRows = (a, n = 1) => structOp(n === 1 ? `Fila ${a + 1} eliminada` : `${n} filas eliminadas (${a + 1}:${a + n})`, 'r', a, -n);
+const deleteCols = (a, n = 1) => structOp(n === 1 ? `Columna ${colName(a)} eliminada` : `${n} columnas eliminadas (${colName(a)}:${colName(a + n - 1)})`, 'c', a, -n);
 
 // ---------- Dibujo de la grilla ----------
 // Formato de una celda → CSS en línea (anchos de Excel en caracteres → px; altos en puntos → px)
@@ -1498,8 +1529,15 @@ function tool(id, fn) {
   b.addEventListener('pointerdown', (e) => e.preventDefault());
   b.addEventListener('click', fn);
 }
-const addRowEnd = () => { commit(); histRecord(); sheet.rows++; save(); histRecord('Fila agregada al final'); render(); select(sheet.rows - 1, sel.c); };
-const addColEnd = () => { commit(); histRecord(); sheet.cols++; save(); histRecord('Columna agregada al final'); render(); select(sel.r, sheet.cols - 1); };
+// Agregar al final (v0.1.1: pregunta cuántas)
+async function addRowEnd() {
+  const n = await askCount('Agregar filas al final', 1); if (!n) return;
+  commit(); histRecord(); sheet.rows += n; save(); histRecord(n === 1 ? 'Fila agregada al final' : `${n} filas agregadas al final`); render(); select(sheet.rows - n, sel.c);
+}
+async function addColEnd() {
+  const n = await askCount('Agregar columnas al final', 1); if (!n) return;
+  commit(); histRecord(); sheet.cols += n; save(); histRecord(n === 1 ? 'Columna agregada al final' : `${n} columnas agregadas al final`); render(); select(sel.r, sheet.cols - n);
+}
 tool('btn-copy', () => copySel(false));
 tool('btn-cut', () => copySel(true));
 tool('btn-paste', () => pasteSel());
@@ -1526,24 +1564,24 @@ function openCellMenu(focus) {
   const colsTxt = nC > 1 ? `columnas ${colName(R.c1)}:${colName(R.c2)}` : `columna ${colName(c)}`;
   const rowsTxt = nR > 1 ? `filas ${R.r1 + 1}:${R.r2 + 1}` : `fila ${r + 1}`;
   const fila = [
-    { label: 'Insertar fila arriba', fn: () => insertRow(r) },
-    { label: 'Insertar fila abajo', fn: () => insertRow(r + 1) },
-    { label: 'Agregar fila al final', fn: addRowEnd },
+    { label: 'Insertar filas arriba…', fn: () => insertRows(R.r1, nR, `Insertar filas arriba de la ${R.r1 + 1}`) },
+    { label: 'Insertar filas abajo…', fn: () => insertRows(R.r2 + 1, nR, `Insertar filas abajo de la ${R.r2 + 1}`) },
+    { label: 'Agregar filas al final…', fn: addRowEnd },
     { label: `Alto de ${rowsTxt}…`, fn: () => askSize('r', R.r1, R.r2) },
     { label: 'Alto normal', fn: () => resetSize('r', R.r1, R.r2), disabled: !rangeHas(sheet.rowH, R.r1, R.r2) },
-    { label: `Borrar fila ${r + 1}`, fn: () => deleteRow(r), danger: true },
+    { label: `Eliminar ${rowsTxt} (sacar de la hoja)`, fn: () => deleteRows(R.r1, nR), danger: true },
   ];
   const col = [
-    { label: 'Insertar columna a la izquierda', fn: () => insertCol(c) },
-    { label: 'Insertar columna a la derecha', fn: () => insertCol(c + 1) },
-    { label: 'Agregar columna al final', fn: addColEnd },
+    { label: 'Insertar columnas a la izquierda…', fn: () => insertCols(R.c1, nC, `Insertar columnas a la izquierda de la ${colName(R.c1)}`) },
+    { label: 'Insertar columnas a la derecha…', fn: () => insertCols(R.c2 + 1, nC, `Insertar columnas a la derecha de la ${colName(R.c2)}`) },
+    { label: 'Agregar columnas al final…', fn: addColEnd },
     { label: `Ancho de ${colsTxt}…`, fn: () => askSize('c', R.c1, R.c2) },
     { label: 'Ajustar ancho al contenido', fn: () => autoFit(R.c1, R.c2) },
     { label: 'Ancho normal', fn: () => resetSize('c', R.c1, R.c2), disabled: !rangeHas(sheet.colW, R.c1, R.c2) },
     { label: `Ordenar las filas por la columna ${colName(c)}: A → Z`, fn: () => sortBy(c, false) },
     { label: `Ordenar las filas por la columna ${colName(c)}: Z → A`, fn: () => sortBy(c, true) },
     { label: `Tipo del campo en la Ficha (${tipoOf(c) ? TIPOS[tipoOf(c).t] : 'automático'})…`, fn: () => showTipo(c) },
-    { label: `Borrar columna ${colName(c)}`, fn: () => deleteCol(c), danger: true },
+    { label: `Eliminar ${colsTxt} (sacar de la hoja)`, fn: () => deleteCols(R.c1, nC), danger: true },
   ];
   const F = frzOf();
   const filasN = (n) => (n === 1 ? 'la fila 1' : `las filas 1 a ${n}`);
@@ -4183,8 +4221,12 @@ function normalize(stored, want = wantHoja(stored.id)) {
   f.styles = f.styles || {};
   f.colW = f.colW || {};
   f.rowH = f.rowH || {};
-  f.rows = Math.max(f.rows || 0, MIN_ROWS);
-  f.cols = Math.max(f.cols || 0, MIN_COLS);
+  // v0.1.1: el tamaño guardado se respeta (Eliminar puede dejarla con menos de 50 filas o 12 columnas); sin tamaño, el
+  // de una planilla nueva. Nunca menos que lo que tiene datos.
+  let mr = -1; let mc = -1;
+  for (const k of Object.keys(f.cells)) { const p = parseRef(k); if (p) { if (p.r > mr) mr = p.r; if (p.c > mc) mc = p.c; } }
+  f.rows = Math.max(f.rows > 0 ? f.rows : MIN_ROWS, mr + 1, 1);
+  f.cols = Math.max(f.cols > 0 ? f.cols : MIN_COLS, mc + 1, 1);
   return f;
 }
 // Archivo nuevo (nueva, duplicar, importar): con la sesión iniciada va a la cuenta (v0.0.10)
@@ -4193,6 +4235,7 @@ async function addFile(f) {
   await putFile(f);
 }
 async function openFile(f) {
+  if (sheet) posSave(); // v0.1.1
   closeIndice(false); // v0.0.35
   commit();
   histRecord();
@@ -4208,6 +4251,16 @@ async function openFile(f) {
 function enterSheet() {
   histReset();
   sel = { r: 0, c: 0 }; far = { r: 0, c: 0 }; rec = 1; repPos = null;
+  // v0.1.1: vuelve a donde estaba (celda o rango elegido, desplazamiento de cada vista)
+  const P = posMem[posKey()];
+  vWantTop = null; cWantLeft = null;
+  if (P && Array.isArray(P.s)) {
+    const cr = (x) => Math.max(0, Math.min(x | 0, sheet.rows - 1)); const cc = (x) => Math.max(0, Math.min(x | 0, sheet.cols - 1));
+    sel = { r: cr(P.s[0]), c: cc(P.s[1]) }; far = { r: cr(P.s[2]), c: cc(P.s[3]) };
+    rec = Math.max(1, P.rec | 0);
+    if (P.rp) repPos = { top: P.rp[0], left: P.rp[1] };
+    if (P.g) { vWantTop = P.g[0]; cWantLeft = P.g[1]; }
+  }
   closeConfig();
   if (view === 'tabla') commit();
   if (document.activeElement && focusedField() != null) document.activeElement.blur();
@@ -4217,7 +4270,39 @@ function enterSheet() {
   wrap.scrollTop = 0; wrap.scrollLeft = 0;
   applyRO();
   applyView();
+  posScroll(P);
   paintHojas(true);
+}
+// ---------- Volver al mismo lugar (v0.1.1) ----------
+// Al pasar a otra planilla, a otra hoja o al Índice se anota dónde estaba cada hoja (celda activa y rango elegido,
+// registro de la Ficha, desplazamiento de la Grilla, del Reporte y de la Ficha); al volver, todo queda igual. De cada
+// dispositivo (planillas-pos = { "planilla|hoja": … }, las 100 más recientes), así también al volver a abrir la app.
+const POS_KEY = 'planillas-pos';
+const posMem = (() => { try { const o = JSON.parse(localStorage.getItem(POS_KEY)); return o && typeof o === 'object' ? o : {}; } catch { return {}; } })();
+const posKey = () => (sheet ? `${sheet.id}|${sheet.ha || H0}` : null);
+function posSave() {
+  const k = posKey(); if (!k) return;
+  const old = posMem[k] || {};
+  const p = { s: [sel.r, sel.c, far.r, far.c], rec, at: Date.now() };
+  if (old.g) p.g = old.g; if (old.rp) p.rp = old.rp; if (old.f) p.f = old.f;
+  if (!ixOpen && view === 'tabla' && !wrap.hidden) p.g = [Math.round(wrap.scrollTop), Math.round(wrap.scrollLeft)];
+  if (!ixOpen && view === 'reporte' && !reporte.hidden) p.rp = [Math.round(repScroll.scrollTop), Math.round(repScroll.scrollLeft)];
+  else if (repPos) p.rp = [Math.round(repPos.top), Math.round(repPos.left)];
+  if (!ixOpen && view === 'ficha' && !ficha.hidden) p.f = Math.round(ficha.scrollTop);
+  posMem[k] = p;
+  const ks = Object.keys(posMem);
+  if (ks.length > 110) ks.sort((a, b) => (posMem[a].at || 0) - (posMem[b].at || 0)).slice(0, ks.length - 100).forEach((x) => delete posMem[x]);
+  try { localStorage.setItem(POS_KEY, JSON.stringify(posMem)); } catch { /* nada */ }
+}
+// Desplazamiento exacto, después de dibujar la vista
+function posScroll(P = posMem[posKey()]) {
+  if (!P || !sheet || ixOpen) return;
+  if (view === 'tabla' && Array.isArray(P.s)) { // select() deja una sola celda: el rango elegido vuelve acá
+    const r = Math.max(0, Math.min(P.s[2] | 0, sheet.rows - 1)); const c = Math.max(0, Math.min(P.s[3] | 0, sheet.cols - 1));
+    if ((P.s[0] | 0) === sel.r && (P.s[1] | 0) === sel.c && (r !== far.r || c !== far.c)) { far = { r, c }; paintSelection(); }
+  }
+  if (view === 'tabla' && P.g) { wrap.scrollTop = P.g[0]; wrap.scrollLeft = P.g[1]; }
+  else if (view === 'ficha' && P.f) ficha.scrollTop = P.f;
 }
 
 // ---------- Varias hojas por archivo (paso 9, 3c-3b-1, v0.0.27) ----------
@@ -4248,6 +4333,9 @@ function setHojaPref() {
   if (sheet.ha && sheet.ha !== hojasOf(sheet)[0].id) all[sheet.id] = sheet.ha; else delete all[sheet.id];
   try { localStorage.setItem(HOJA_KEY, JSON.stringify(all)); } catch { /* nada */ }
 }
+// Flechas «Anterior» y «Siguiente» de las tiras de hojas y de planillas (v0.1.1): abren la de al lado
+const navBtns = (noPrev, noNext, tPrev, tNext, cls) => `<button class="tab-nav ${cls}" type="button" data-act="prev" aria-label="${tPrev}" title="${tPrev}"${noPrev ? ' disabled' : ''}>◀</button>`
+  + `<button class="tab-nav ${cls}" type="button" data-act="next" aria-label="${tNext}" title="${tNext}"${noNext ? ' disabled' : ''}>▶</button>`;
 const hojaBar = $('hojabar');
 function paintHojas(scroll = false) {
   if (!hojaBar) return;
@@ -4261,12 +4349,15 @@ function paintHojas(scroll = false) {
     return;
   }
   hojaBar.className = 'hojabar';
-  hojaBar.innerHTML = `<div class="hj-tabs" role="tablist" aria-label="Hojas">${list.map((h) => `<button class="hj${h.id === sheet.ha ? ' on' : ''}" type="button" role="tab" aria-selected="${h.id === sheet.ha}" data-h="${esc(h.id)}">${esc(h.n)}</button>`).join('')}</div>`
+  const hi = list.findIndex((h) => h.id === sheet.ha);
+  hojaBar.innerHTML = navBtns(hi <= 0, hi < 0 || hi >= list.length - 1, 'Hoja anterior', 'Hoja siguiente', 'hj-nav')
+    + `<div class="hj-tabs" role="tablist" aria-label="Hojas">${list.map((h) => `<button class="hj${h.id === sheet.ha ? ' on' : ''}" type="button" role="tab" aria-selected="${h.id === sheet.ha}" data-h="${esc(h.id)}">${esc(h.n)}</button>`).join('')}</div>`
     + (isRO() ? '' : '<button class="hj-add" type="button" data-act="add" aria-label="Agregar una hoja" title="Agregar una hoja">+</button>');
   if (scroll) { const on = hojaBar.querySelector('.hj.on'); if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
 }
 function goHoja(id) {
   if (!sheet || id === sheet.ha) return;
+  posSave(); // v0.1.1
   commit();
   histRecord();
   sheet = normalize(toStored(sheet), id);
@@ -4290,6 +4381,7 @@ function bookDo(label, ops, target, { post = null, msg = label, focus = null } =
   if (!sheet) return null;
   if (isRO()) { roNotice(); return null; }
   if (sheet.g && ops.some((o) => o.t === 'add')) { snack('En una hoja de Google, por ahora solo se trabaja con su primera pestaña'); return null; }
+  posSave(); // v0.1.1
   commit();
   histRecord();
   xTake();
@@ -4315,6 +4407,7 @@ function bookDo(label, ops, target, { post = null, msg = label, focus = null } =
 function stepBook(back, h) {
   const e = (back ? h.undo : h.redo).pop();
   if (!e) return;
+  posSave(); // v0.1.1
   const fid = sheet.id; const from = sheet.ha || H0;
   const st = toStored(sheet);
   const { done, skipped } = applyBook(st, e.ch, back);
@@ -4468,6 +4561,7 @@ if (hojaBar) {
     if (!b || !sheet) return;
     if (b.dataset.act === 'add') addHoja();
     else if (b.dataset.act === 'on') setMulti(true);
+    else if (b.dataset.act === 'prev' || b.dataset.act === 'next') stepHoja(b.dataset.act === 'next' ? 1 : -1); // v0.1.1
     else if (b.dataset.h) { if (b.dataset.h === sheet.ha) hojaMenu(b.dataset.h); else goHoja(b.dataset.h); }
   });
   hojaBar.addEventListener('contextmenu', (e) => {
@@ -4913,10 +5007,10 @@ function closeDialog(value = null) {
   }
 }
 // Pregunta con botones propios (sin confirm/prompt del navegador). Devuelve el texto, true o null.
-function ask({ title, text = '', input, ok = 'Aceptar', danger = false, cancel = 'Cancelar' }) {
+function ask({ title, text = '', input, ok = 'Aceptar', danger = false, cancel = 'Cancelar', numeric = false }) {
   if (dialogDone) closeDialog();
   return new Promise((resolve) => {
-    openDialog(title, `${text ? `<p>${esc(text)}</p>` : ''}${input != null ? `<input id="dialog-input" class="dialog-input" type="text" value="${esc(input)}" autocomplete="off" enterkeyhint="done">` : ''}`,
+    openDialog(title, `${text ? `<p>${esc(text)}</p>` : ''}${input != null ? `<input id="dialog-input" class="dialog-input" type="text"${numeric ? ' inputmode="numeric"' : ''} value="${esc(input)}" autocomplete="off" enterkeyhint="done">` : ''}`,
       [{ label: cancel, value: null }, { label: ok, value: 'ok', danger }]);
     dialogDone = resolve;
     const inp = $('dialog-input');
@@ -5396,8 +5490,10 @@ function paintFileBar(scroll = false) {
   const list = ordenar(flFiles.entries()); // orden propio de la tira (v0.0.35; sin él, el de creación)
   const box = fileBar.querySelector('.fl-tabs'); const left = box ? box.scrollLeft : 0;
   fileBar.hidden = false;
+  const seq = fileSeq(list); const fi = seq.indexOf(ixOpen ? '#idx' : sheet.id);
   const ix = ixShown() ? `<button class="fl fl-ix${ixOpen ? ' on' : ''}" type="button" role="tab" aria-selected="${ixOpen}" data-act="idx" title="Índice de planillas">Índice</button>` : '';
-  fileBar.innerHTML = `<div class="fl-tabs" role="tablist" aria-label="Planillas">${ix}${list.map(([id, x]) => {
+  fileBar.innerHTML = navBtns(fi <= 0, fi < 0 || fi >= seq.length - 1, 'Planilla anterior', 'Planilla siguiente', 'fl-nav')
+    + `<div class="fl-tabs" role="tablist" aria-label="Planillas">${ix}${list.map(([id, x]) => {
     const on = id === sheet.id && !ixOpen; const n = id === sheet.id ? sheet.name : x.n;
     return `<button class="fl${on ? ' on' : ''}${x.g ? ' g' : ''}" type="button" role="tab" aria-selected="${on}" data-id="${esc(id)}" title="${esc(n)}${x.g ? ' (hoja de Google)' : ''}">${esc(n)}</button>`;
   }).join('')}</div>`
@@ -5405,6 +5501,20 @@ function paintFileBar(scroll = false) {
   const nb = fileBar.querySelector('.fl-tabs');
   nb.scrollLeft = left;
   if (scroll) { const on = nb.querySelector('.fl.on'); if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+}
+// Orden de la tira para las flechas: el Índice (si se ve) y después las planillas (v0.1.1)
+const fileSeq = (list = ordenar(flFiles.entries())) => [...(ixShown() ? ['#idx'] : []), ...list.map(([id]) => id)];
+async function stepFile(d) {
+  if (!sheet) return;
+  const seq = fileSeq(); const i = seq.indexOf(ixOpen ? '#idx' : sheet.id) + d;
+  if (i < 0 || i >= seq.length) return;
+  const id = seq[i];
+  if (id === '#idx') { openIndice(); return; }
+  if (id === sheet.id) { closeIndice(); return; }
+  const f = await getFile(id);
+  if (!f) { flFiles.delete(id); paintFileBar(); snack('Esa planilla ya no está en este dispositivo'); return; }
+  closeMenu();
+  await openFile(f);
 }
 async function fileBarMenu(id) {
   const f = await getFile(id);
@@ -5415,6 +5525,7 @@ if (fileBar) {
     const b = e.target.closest('button');
     if (!b || !sheet) return;
     if (b.dataset.act === 'idx') { if (!ixOpen) openIndice(); return; } // v0.0.35
+    if (b.dataset.act === 'prev' || b.dataset.act === 'next') { stepFile(b.dataset.act === 'next' ? 1 : -1); return; } // v0.1.1
     if (b.dataset.act === 'new') { closeIndice(); newSheetAsk(); return; }
     const id = b.dataset.id;
     if (!id) return;
@@ -5468,15 +5579,24 @@ function showAjustes() {
 // el Reporte: «3,5», «50%»; «00123» es texto) y el resultado numérico de las fórmulas. Las fechas cuentan como texto.
 const ST_KEY = 'planillas-pie'; // funciones elegidas (de cada dispositivo), si se recuerdan
 const ST_MEM_KEY = 'planillas-pie-recordar'; // '0' = no recordar (al abrir la app, las de siempre)
-const ST_FUN = { suma: 'Suma', recuento: 'Recuento', promedio: 'Promedio', numeros: 'Recuento numérico', min: 'Mín', max: 'Máx' };
-const ST_DEF = ['suma', 'recuento', 'promedio'];
+const ST_FUN = { suma: 'Suma', recuento: 'Recuento', promedio: 'Promedio', numeros: 'Recuento numérico', min: 'Mín', max: 'Máx', largo: 'Largo' };
+const ST_DEF = ['suma', 'recuento', 'promedio', 'largo'];
 const ST_AYUDA = {
   suma: 'de los números', recuento: 'celdas con algo', promedio: 'de los números',
   numeros: 'celdas con números', min: 'el número más chico', max: 'el número más grande',
+  largo: 'cantidad de caracteres; en un rango, el total',
 };
+const ST_LARGO_KEY = 'planillas-pie-largo'; // v0.1.1: «Largo» se suma una vez a lo que ya estaba elegido
 let stFun = (() => {
   if (!prefOn(ST_MEM_KEY)) return [...ST_DEF];
-  try { const a = JSON.parse(localStorage.getItem(ST_KEY)); if (Array.isArray(a)) return a.filter((k) => ST_FUN[k]); } catch { /* nada */ }
+  try {
+    const a = JSON.parse(localStorage.getItem(ST_KEY));
+    if (Array.isArray(a)) {
+      const out = a.filter((k) => ST_FUN[k]);
+      if (!localStorage.getItem(ST_LARGO_KEY)) { if (!out.includes('largo')) out.push('largo'); localStorage.setItem(ST_LARGO_KEY, '1'); localStorage.setItem(ST_KEY, JSON.stringify(out)); }
+      return out;
+    }
+  } catch { /* nada */ }
   return [...ST_DEF];
 })();
 function stSave() {
@@ -5486,25 +5606,43 @@ const statBar = $('statbar'); const stBtn = $('st-btn');
 let stRaf = 0;
 const statSoon = () => { if (!stRaf) stRaf = requestAnimationFrame(() => { stRaf = 0; statPaint(); }); };
 const decOf = (x) => { const s = String(Number(x.toPrecision(12))); const m = /\.(\d+)$/.exec(s); return m && !/e/i.test(s) ? m[1].length : 0; };
-// Números y cantidades del rango elegido (solo las celdas con algo: con un rango enorme se recorren las celdas escritas)
+const isPctNf = (nf) => !!nf && /%/.test(String(nf).replace(/"[^"]*"|\\./g, ''));
+// Números y cantidades del rango elegido (solo las celdas con algo: con un rango enorme se recorren las celdas escritas).
+// v0.1.1: también cuántos números son porcentajes (np), el largo total (len) y, con una sola celda, su fecha (date).
 function statOf(R = rect()) {
-  const o = { n: 0, nn: 0, sum: 0, min: Infinity, max: -Infinity, d: 0 };
+  const o = { n: 0, nn: 0, np: 0, sum: 0, min: Infinity, max: -Infinity, d: 0, len: 0, date: null };
+  const one1 = R.r1 === R.r2 && R.c1 === R.c2;
   const one = (k) => {
     const raw = sheet.cells[k];
     if (raw == null || raw === '') return;
-    let x = null;
+    const st = sheet.styles && sheet.styles[k]; const nf = st && st.nf;
+    let x = null; let pct = false; let txt = raw;
     if (isFormula(raw)) {
       const v = calcNow().get(k);
       if (v === '' || v == null) return; // fórmula que da vacío (como en Excel, no cuenta)
-      if (typeof v === 'number' && Number.isFinite(v)) { x = v; o.d = Math.max(o.d, decOf(v)); }
+      txt = valueText(v);
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        x = v; o.d = Math.max(o.d, decOf(v));
+        const f = nf || autoNf(raw, dLook);
+        pct = isPctNf(f);
+        if (one1 && f && isDateNf(f)) o.date = { d: serialDate(v), t: v % 1 !== 0 };
+      }
     } else {
       if (!String(raw).trim()) return;
       const t = toNumber(raw);
-      if (t) { x = t.n; o.d = Math.max(o.d, t.pct ? decOf(t.n) : decimals(raw)); }
+      if (t) {
+        x = t.n; o.d = Math.max(o.d, t.pct ? decOf(t.n) : decimals(raw)); pct = t.pct || isPctNf(nf);
+        if (one1 && nf && isDateNf(nf)) o.date = { d: serialDate(t.n), t: t.n % 1 !== 0 };
+      } else if (one1) {
+        const dt = toDate(raw);
+        if (dt && dt.nf.startsWith('dd')) o.date = { d: dt.date, t: dt.nf.includes('hh') };
+      }
     }
     o.n++;
+    o.len += String(txt).length;
     if (x == null) return;
     o.nn++; o.sum += x;
+    if (pct) o.np++;
     if (x < o.min) o.min = x;
     if (x > o.max) o.max = x;
   };
@@ -5514,23 +5652,44 @@ function statOf(R = rect()) {
     for (const k of keys) { const p = parseRef(k); if (p && inRect(p.r, p.c, R)) one(k); }
   } else for (let r = R.r1; r <= R.r2; r++) for (let c = R.c1; c <= R.c2; c++) one(ref(r, c));
   o.d = Math.min(o.d, 6);
+  o.one = one1 || area === 1;
   return o;
 }
-// Partes que se ven («Suma: 15»), en el orden de siempre
+// Una fecha en varios formatos cortos (v0.1.1), para leerla de distintas formas
+const ST_FECHAS = ['dd/mm/yyyy', 'd/m/yy', 'dd-mmm-yy', 'd mmm yyyy', 'mmm-yy', 'ddd d/m/yyyy', 'yyyy-mm-dd'];
+function statFechas(o) {
+  if (!o.date) return [];
+  const n = dateSerial(o.date.d);
+  const out = ST_FECHAS.map((f) => formatNumber(Math.floor(n), f));
+  if (o.date.t) out.push(formatNumber(n, 'hh:mm:ss'));
+  return [...new Set(out)];
+}
+// Partes que se ven («Suma: 15»), en el orden de siempre. Cada parte: [título, valor, decimal]. v0.1.1: con porcentajes,
+// el valor va en % y al lado el número decimal; con una celda (o rango) sin números, solo el Largo (y la fecha, si es).
 function statParts(o) {
   const out = [];
+  if (!o.n) return out;
+  const pctAll = o.nn > 0 && o.np === o.nn;
+  const num = (x, min, max) => {
+    if (!pctAll) return [fmtN(x, min, max), null];
+    const pd = Math.max(0, max - 2);
+    return [`${fmtN(x * 100, Math.max(0, min - 2), pd)} %`, fmtN(x, min, max)];
+  };
   for (const k of Object.keys(ST_FUN)) {
-    if (!stFun.includes(k)) continue;
+    if (!stFun.includes(k) || k === 'largo') continue;
+    if (!o.nn) break; // sin números: solo el Largo
     let v = null;
-    if (k === 'recuento') v = o.n > 1 || o.nn ? o.n.toLocaleString('es-AR') : null; // una celda de texto: nada (como Excel)
-    else if (k === 'numeros') v = o.nn ? o.nn.toLocaleString('es-AR') : null;
-    else if (!o.nn) v = null;
-    else if (k === 'suma') v = fmtN(o.sum, o.d, o.d);
-    else if (k === 'promedio') v = fmtN(o.sum / o.nn, o.d, Math.max(o.d, 2));
-    else if (k === 'min') v = fmtN(o.min, o.d, o.d);
-    else if (k === 'max') v = fmtN(o.max, o.d, o.d);
-    if (v != null) out.push([ST_FUN[k], v]);
+    if (k === 'recuento') v = o.n > 1 || o.nn ? [o.n.toLocaleString('es-AR'), null] : null;
+    else if (k === 'numeros') v = [o.nn.toLocaleString('es-AR'), null];
+    else if (k === 'suma') v = num(o.sum, o.d, o.d);
+    else if (k === 'promedio') v = num(o.sum / o.nn, o.d, Math.max(o.d, 2) + (pctAll ? 2 : 0)); // en %: 2 decimales del porcentaje
+    else if (k === 'min') v = num(o.min, o.d, o.d);
+    else if (k === 'max') v = num(o.max, o.d, o.d);
+    if (v != null) out.push([ST_FUN[k], v[0], v[1]]);
   }
+  const fechas = statFechas(o);
+  if (fechas.length) out.push(['Fecha', fechas.join(' · '), null, 'fecha']);
+  if (stFun.includes('largo')) out.push([o.one ? 'Largo' : 'Largo (total)', o.len.toLocaleString('es-AR'), null]);
   return out;
 }
 function statShow() {
@@ -5542,13 +5701,13 @@ function statPaint() {
   if (!statBar || statBar.hidden || !sheet) return;
   const parts = statParts(statOf());
   stBtn.innerHTML = parts.length
-    ? parts.map(([t, v]) => `<span class="st-p">${esc(t)}: <b>${esc(v)}</b></span>`).join('')
+    ? parts.map(([t, v, dec, cls]) => `<span class="st-p${cls ? ` st-${cls}` : ''}">${esc(t)}: <b>${esc(v)}</b>${dec != null ? ` <span class="st-dec">${esc(dec)}</span>` : ''}</span>`).join('')
     : `<span class="st-vacio">${stFun.length ? 'Σ' : 'Σ (sin cálculos elegidos)'}</span>`;
-  stBtn.title = parts.length ? parts.map(([t, v]) => `${t}: ${v}`).join(' · ') : 'Elegí celdas con números para ver la suma, el recuento y el promedio';
+  stBtn.title = parts.length ? parts.map(([t, v, dec]) => `${t}: ${v}${dec != null ? ` (${dec})` : ''}`).join(' · ') : 'Elegí celdas con números para ver la suma, el recuento y el promedio';
 }
 // Checkboxes de las funciones (en el diálogo del pie y en Configuración)
 const stChecks = () => Object.keys(ST_FUN).map((k) => `<label class="aj-row st-row"><input type="checkbox" data-st="${k}"${stFun.includes(k) ? ' checked' : ''}><span><b>${esc(ST_FUN[k])}</b> <small>(${esc(ST_AYUDA[k])})</small></span></label>`).join('')
-  + `<label class="aj-row"><input type="checkbox" data-st-mem="1"${prefOn(ST_MEM_KEY) ? ' checked' : ''}><span><b>Recordar lo elegido</b><br><small>Si está apagado, al abrir la app vuelven Suma, Recuento y Promedio.</small></span></label>`;
+  + `<label class="aj-row"><input type="checkbox" data-st-mem="1"${prefOn(ST_MEM_KEY) ? ' checked' : ''}><span><b>Recordar lo elegido</b><br><small>Si está apagado, al abrir la app vuelven Suma, Recuento, Promedio y Largo.</small></span></label>`;
 function stWire(box) {
   box.querySelectorAll('[data-st]').forEach((x) => x.addEventListener('change', () => {
     const k = x.dataset.st;
@@ -5813,6 +5972,7 @@ function ixPaint() {
 }
 async function openIndice() {
   if (!ixShown()) { snack('El índice está oculto: ⋮ → Configuración… → Índice de planillas'); return; }
+  if (sheet && !ixOpen) posSave(); // v0.1.1
   commit(); histRecord(); brushStop(false); acHide(); closeConfig(); closeMenu();
   if (!$('files').hidden) hideFiles();
   ixOpen = true;
@@ -5830,7 +5990,7 @@ function closeIndice(repaint = true) {
   ixOpen = false;
   document.body.classList.remove('idx-on');
   $('indice').hidden = true;
-  if (repaint) { paintFileBar(true); if (sheet) applyView(); }
+  if (repaint) { paintFileBar(true); if (sheet) { const P = posMem[posKey()]; if (P && P.g && view === 'tabla') { vWantTop = P.g[0]; cWantLeft = P.g[1]; } applyView(); posScroll(P); } }
 }
 // Recarga el índice cuando cambia algo (guardado, nube), salvo mientras se escribe en él
 let ixT = 0;

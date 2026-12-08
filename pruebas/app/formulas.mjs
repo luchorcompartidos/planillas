@@ -76,7 +76,7 @@ check('LARGO+ABS = 12', await txt(td(1, 6)) === '12', await txt(td(1, 6)));
 
 // 3) Insertar una fila arriba de la 3: las referencias se corren
 await setName('A3'); await page.$eval('#btn-more', (b) => b.click()); await wait(200);
-await menuItem('Insertar fila arriba'); await wait(250);
+await menuItem('Insertar filas arriba').then(async (r) => { await new Promise((ok) => setTimeout(ok, 150)); await page.evaluate(() => { const i = document.getElementById('dialog-input'); if (i) [...document.querySelectorAll('#dialog-actions button')].pop().click(); }); await new Promise((ok) => setTimeout(ok, 150)); return r; }); await wait(250);
 await setName('D6'); await wait(100);
 check('SUMA se agranda', await page.$eval('#formula', (x) => x.value) === '=SUMA(D2:D5)', await page.$eval('#formula', (x) => x.value));
 await setName('D4'); await wait(100);
@@ -91,7 +91,7 @@ check('pegar corre las referencias', await page.$eval('#formula', (x) => x.value
 check('total con la nueva', await txt(td(5, 3)) === '3664', await txt(td(5, 3)));
 // Borrar la fila 4 (té): la suma se achica
 await setName('A4'); await page.$eval('#btn-more', (b) => b.click()); await wait(200);
-await menuItem('Borrar fila 4'); await wait(250);
+await menuItem('Eliminar fila 4'); await wait(250);
 await setName('D5'); await wait(100);
 check('borrar fila achica la SUMA', await page.$eval('#formula', (x) => x.value) === '=SUMA(D2:D4)' && await txt(td(4, 3)) === '2464', `${await page.$eval('#formula', (x) => x.value)} ${await txt(td(4, 3))}`);
 

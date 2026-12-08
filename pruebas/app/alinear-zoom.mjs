@@ -126,7 +126,7 @@ await page.reload({ waitUntil: 'networkidle0' }); await page.waitForSelector('.v
 check('después de recargar sigue inmovilizado', (await page.$eval('#fz-css', (x) => x.textContent)).includes('position:sticky'));
 check('y la alineación sigue', (await css(td(0, 0), 'textAlign')) === 'center' && (await css(td(1, 2), 'whiteSpace')) === 'pre-wrap');
 // Insertar una fila arriba dentro de lo fijo lo agranda
-await setName('A1'); await tapSel('#btn-more'); await menuItem('Insertar fila arriba'); await wait(300);
+await setName('A1'); await tapSel('#btn-more'); await menuItem('Insertar filas arriba').then(async (r) => { await new Promise((ok) => setTimeout(ok, 150)); await page.evaluate(() => { const i = document.getElementById('dialog-input'); if (i) [...document.querySelectorAll('#dialog-actions button')].pop().click(); }); await new Promise((ok) => setTimeout(ok, 150)); return r; }); await wait(300);
 check('insertar arriba dentro de lo fijo: 3 filas fijas', (await page.$eval('#fz-css', (x) => x.textContent)).includes('tr:nth-child(3)>*{border-bottom'));
 await page.evaluate(() => document.getElementById('snack-btn').click()); await wait(250);
 check('Deshacer: vuelve a 2 filas fijas', (await page.$eval('#fz-css', (x) => x.textContent)).includes('tr:nth-child(2)>*{border-bottom'));

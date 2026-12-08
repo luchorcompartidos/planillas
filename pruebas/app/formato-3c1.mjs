@@ -141,7 +141,7 @@ await setName('B1'); await tapSel('#btn-more');
 check('el menú de la columna muestra el tipo elegido', (await menuHas('Tipo del campo en la Ficha (Número)')).length === 1);
 // Insertar una columna a la izquierda: los tipos se corren
 await page.evaluate(() => document.getElementById("scrim").click()); await wait(150);
-await setName('A1'); await tapSel('#btn-more'); await menuItem('Insertar columna a la izquierda'); await wait(300);
+await setName('A1'); await tapSel('#btn-more'); await menuItem('Insertar columnas a la izquierda').then(async (r) => { await new Promise((ok) => setTimeout(ok, 150)); await page.evaluate(() => { const i = document.getElementById('dialog-input'); if (i) [...document.querySelectorAll('#dialog-actions button')].pop().click(); }); await new Promise((ok) => setTimeout(ok, 150)); return r; }); await wait(300);
 await setName('B2');
 await toFicha();
 check('al insertar, Importe (ahora C) sigue siendo Número', (await page.$eval('#ff2', (x) => x.getAttribute('inputmode'))) === 'decimal');

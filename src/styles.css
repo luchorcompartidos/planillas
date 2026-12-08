@@ -713,17 +713,19 @@ body.brocha .grid td { cursor: copy; }
 
 /* ---------- v0.0.35 ---------- */
 /* Cálculos al pie (como la barra de estado de Excel): una línea fina abajo a la derecha, solo en la Grilla */
-.statbar { display: flex; justify-content: flex-end; flex: none; background: var(--encab); border-top: 1px solid var(--encab-borde); min-height: 26px; }
+.statbar { display: flex; justify-content: flex-end; flex: none; background: var(--encab); border-top: 1px solid var(--encab-borde); min-height: 32px; }
 .kb-open .statbar { display: none; }
 .st-btn {
-  display: flex; gap: 14px; align-items: center; justify-content: flex-end; max-width: 100%; min-width: 64px;
-  border: 0; background: transparent; padding: 3px 10px; font-size: 12.5px; color: var(--texto-2);
+  display: flex; gap: 14px; align-items: center; justify-content: flex-start; max-width: 100%; min-width: 64px;
+  border: 0; background: transparent; padding: 4px 12px; font-size: 14.5px; color: var(--texto-2);
   white-space: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-user-select: none; user-select: none;
 }
 .st-btn::-webkit-scrollbar { display: none; }
 .st-btn:active { background: var(--verde-claro); }
 .st-btn b { color: var(--texto); font-weight: 600; }
-.st-vacio { color: #9AA0A6; font-size: 14px; }
+.st-vacio { color: #9AA0A6; font-size: 16px; }
+.st-dec { color: var(--texto-2); font-size: 13px; } /* v0.1.1: el número decimal al lado del porcentaje */
+.st-fecha b { font-weight: 500; }
 .st-nota { margin: 0 0 8px; color: var(--texto-2); font-size: 14px; }
 .st-row small { font-size: 12px; }
 /* Ordenar arrastrando: la pestaña «levantada» y la raya donde va a quedar */
@@ -783,3 +785,13 @@ body.idx-on #btn-undo, body.idx-on #btn-redo, body.idx-on .fxa { display: none !
 .ix tr.ins-d td { box-shadow: inset 0 -3px 0 var(--verde); }
 .ix-empty { padding: 16px; color: var(--texto-2); margin: 0; }
 .ix-bar { flex: none; padding: 6px 12px; padding-bottom: max(6px, env(safe-area-inset-bottom)); font-size: 12px; color: var(--texto-2); border-top: 1px solid var(--linea); background: var(--encab); }
+
+/* ---------- v0.1.1 ---------- */
+/* Flechas «Anterior» y «Siguiente» de las tiras de hojas (abajo) y de planillas (arriba) */
+.tab-nav { flex: none; width: 30px; border: 0; background: transparent; font-size: 13px; line-height: 1; padding: 0; -webkit-user-select: none; user-select: none; }
+.tab-nav:disabled { opacity: .3; }
+.hj-nav { color: var(--verde); border-right: 1px solid var(--encab-borde); }
+.hj-nav:active:not(:disabled) { background: var(--verde-claro); }
+.fl-nav { align-self: center; height: 32px; color: #fff; margin-right: 1px; }
+.fl-nav:active:not(:disabled) { background: rgba(255,255,255,.2); border-radius: 8px; }
+@media (max-width: 380px) { .tab-nav { width: 26px; } }

@@ -79,7 +79,7 @@ await A.type('B2', '1500');
 
 // Insertar fila arriba de la 2
 await A.go('A2'); await P.$eval('#btn-more', (b) => b.click()); await wait(200);
-await A.menuItem('Insertar fila arriba'); await wait(250);
+await A.menuItem('Insertar filas arriba').then(async (r) => { await new Promise((ok) => setTimeout(ok, 150)); await P.evaluate(() => { const i = document.getElementById('dialog-input'); if (i) [...document.querySelectorAll('#dialog-actions button')].pop().click(); }); await new Promise((ok) => setTimeout(ok, 150)); return r; }); await wait(250);
 check('insertada: Yerba en A3', (await A.td(2, 0)) === 'Yerba' && (await A.td(1, 0)) === '');
 check('aviso con Deshacer', /Fila insertada/.test(await A.snack()) && await P.$eval('#snack-btn', (b) => b.textContent === 'Deshacer'));
 await A.tap('#snack-btn');
@@ -91,7 +91,7 @@ check('↶: sin la fila', (await A.td(1, 0)) === 'Yerba');
 
 // Aviso de una operación vieja: si después hubo otro cambio, el aviso se va (no deshace otra cosa)
 await A.go('C2'); await P.$eval('#btn-more', (b) => b.click()); await wait(200);
-await A.menuItem('Insertar columna a la izquierda'); await wait(250);
+await A.menuItem('Insertar columnas a la izquierda').then(async (r) => { await new Promise((ok) => setTimeout(ok, 150)); await P.evaluate(() => { const i = document.getElementById('dialog-input'); if (i) [...document.querySelectorAll('#dialog-actions button')].pop().click(); }); await new Promise((ok) => setTimeout(ok, 150)); return r; }); await wait(250);
 await A.type('E5', 'x');
 check('aviso viejo se cierra con un cambio nuevo', (await A.snack()) === '', await A.snack());
 await A.tap('#btn-undo'); await A.tap('#btn-undo');

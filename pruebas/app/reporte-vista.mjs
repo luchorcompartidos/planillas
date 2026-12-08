@@ -142,7 +142,7 @@ check('al recargar sigue todo', e.grupos.length === 3 && /compacta/.test(e.cls) 
 // Grilla: insertar una columna antes de B → la vista sigue apuntando a las mismas columnas
 await page.tap('.vb[data-v="tabla"]'); await wait(200);
 await page.evaluate(() => document.querySelector('#grid td[data-r="0"][data-c="1"]').click()); await wait(100);
-await page.tap('#btn-more'); await page.waitForSelector('#menu:not([hidden])'); await menuItem('Insertar columna a la izquierda'); await wait(200);
+await page.tap('#btn-more'); await page.waitForSelector('#menu:not([hidden])'); await menuItem('Insertar columnas a la izquierda').then(async (r) => { await new Promise((ok) => setTimeout(ok, 150)); await page.evaluate(() => { const i = document.getElementById('dialog-input'); if (i) [...document.querySelectorAll('#dialog-actions button')].pop().click(); }); await new Promise((ok) => setTimeout(ok, 150)); return r; }); await wait(200);
 await page.$eval('#grid td[data-r="0"][data-c="1"]', (td) => td.click()); await wait(50);
 await page.focus('#formula'); await page.type('#formula', 'Código'); await page.keyboard.press('Enter'); await wait(100);
 await page.tap('.vb[data-v="reporte"]'); await wait(200);
@@ -152,7 +152,7 @@ check('columna nueva visible en su lugar natural', e.th.join('|') === 'Producto|
 // Borrar la columna agrupada (Categoría, ahora C) → vuelve a sin agrupar
 await page.tap('.vb[data-v="tabla"]'); await wait(200);
 await page.$eval('#grid td[data-r="0"][data-c="2"]', (td) => td.click()); await wait(50);
-await page.tap('#btn-more'); await page.waitForSelector('#menu:not([hidden])'); await menuItem('Borrar columna C'); await wait(200);
+await page.tap('#btn-more'); await page.waitForSelector('#menu:not([hidden])'); await menuItem('Eliminar columna C'); await wait(200);
 await page.tap('.vb[data-v="reporte"]'); await wait(200);
 e = await estado();
 check('columna agrupada borrada → sin grupos', e.grupos.length === 0, e.th.join('|'));

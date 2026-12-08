@@ -46,7 +46,7 @@ console.log('estilos en la grilla:', JSON.stringify(css));
 
 // 2. Insertar una columna a la izquierda de A (mantener apretado el encabezado A = contextmenu): el formato se mueve
 await page.evaluate(() => document.querySelector('#grid thead th[data-c="0"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })));
-await menuItem('Insertar columna a la izquierda');
+await menuItem('Insertar columnas a la izquierda').then(async (r) => { await new Promise((ok) => setTimeout(ok, 150)); await page.evaluate(() => { const i = document.getElementById('dialog-input'); if (i) [...document.querySelectorAll('#dialog-actions button')].pop().click(); }); await new Promise((ok) => setTimeout(ok, 150)); return r; });
 await wait(200);
 const moved = await page.evaluate(() => ({ B1: document.querySelector('#grid td[data-r="0"][data-c="1"]').getAttribute('style'), A1: document.querySelector('#grid td[data-r="0"][data-c="0"]').getAttribute('style'), Bw: document.querySelector('#grid thead th[data-c="1"]').getAttribute('style') }));
 console.log('después de insertar:', JSON.stringify(moved));

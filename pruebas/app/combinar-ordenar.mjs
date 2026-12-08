@@ -114,9 +114,9 @@ await page.keyboard.down('Control'); await page.keyboard.press('m'); await page.
 check('Ctrl+M combina', (await page.$eval(td(9, 0), (x) => x.colSpan)) === 3);
 
 // ---------- 3. Insertar una columna adentro, Exterior, Ficha ----------
-await setName('B10');
-await page.$eval('#grid thead th[data-c="1"]', (th) => th.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))); await wait(250);
-await menuItem('Insertar columna a la izquierda'); await wait(300);
+// v0.1.1: insertar va a la izquierda de lo elegido (con la columna B entera se elegiría A:C, por la combinada A10:C10)
+await setName('B1'); await tapSel('#btn-more'); await wait(250);
+await menuItem('Insertar columnas a la izquierda').then(async (r) => { await new Promise((ok) => setTimeout(ok, 150)); await page.evaluate(() => { const i = document.getElementById('dialog-input'); if (i) [...document.querySelectorAll('#dialog-actions button')].pop().click(); }); await new Promise((ok) => setTimeout(ok, 150)); return r; }); await wait(300);
 f = await saved();
 check('insertar en el medio agranda la combinada (A10:D10)', JSON.stringify(f.merges) === '["A10:D10"]', JSON.stringify(f.merges));
 await tapSel('#btn-undo'); await wait(250);

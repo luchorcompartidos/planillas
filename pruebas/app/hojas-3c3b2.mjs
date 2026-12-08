@@ -92,7 +92,7 @@ check('renombrar avisa las fórmulas cambiadas', /se cambiaron 3 fórmulas/.test
 await A.tab('Hoja2');
 check("la fórmula dice 'Mis datos'!A1", (await raw('A1')) === "='Mis datos'!A1*2" && (await A.td(0, 0)) === '10', await raw('A1'));
 // Insertar una fila arriba de la 1 en «Mis datos»: la Hoja2 sigue apuntando a lo mismo
-await A.tab('Mis datos'); await A.go('A1'); await A.tap('#btn-more'); await A.menuItem('Insertar fila arriba'); await wait(300);
+await A.tab('Mis datos'); await A.go('A1'); await A.tap('#btn-more'); await A.menuItem('Insertar filas arriba').then(async (r) => { await new Promise((ok) => setTimeout(ok, 150)); await P.evaluate(() => { const i = document.getElementById('dialog-input'); if (i) [...document.querySelectorAll('#dialog-actions button')].pop().click(); }); await new Promise((ok) => setTimeout(ok, 150)); return r; }); await wait(300);
 await A.tab('Hoja2');
 check("insertar fila en la otra hoja corre la referencia", (await raw('A1')) === "='Mis datos'!A2*2" && (await raw('A2')) === "=SUMA('Mis datos'!A2:A4)" && (await A.td(1, 0)) === '55', `${await raw('A1')} ${await raw('A2')}`);
 // Duplicar la Hoja2

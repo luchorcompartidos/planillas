@@ -183,7 +183,7 @@ check('recargar: 2 niveles, ancho de Notas y Ajustar texto', (await head()).leng
 // Grilla: insertar una columna a la izquierda de A → anchos y ajustar se mueven con las columnas
 await page.tap('.vb[data-v="tabla"]'); await wait(300);
 await page.evaluate(() => document.querySelector('#grid td[data-r="0"][data-c="0"]').click()); await wait(100);
-await page.tap('#btn-more'); await page.waitForSelector('#menu:not([hidden])'); await menuItem('Insertar columna a la izquierda'); await wait(250);
+await page.tap('#btn-more'); await page.waitForSelector('#menu:not([hidden])'); await menuItem('Insertar columnas a la izquierda').then(async (r) => { await new Promise((ok) => setTimeout(ok, 150)); await page.evaluate(() => { const i = document.getElementById('dialog-input'); if (i) [...document.querySelectorAll('#dialog-actions button')].pop().click(); }); await new Promise((ok) => setTimeout(ok, 150)); return r; }); await wait(250);
 let v = await vista();
 check('insertar columna: anchos y ajustar se mueven (G → H)', v.anchos?.[7] === 160 && v.ajustar?.includes(7) && v.niveles === 2, JSON.stringify(v));
 await snackUndo(); await wait(200);

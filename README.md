@@ -43,3 +43,4 @@ Planillas tipo Excel pensadas primero para el celular: web + Android (Capacitor,
 | v0.0.33 | Hojas de Google: el formato va y viene, insertar/borrar filas y columnas como en Google; renglones dentro de una celda |
 | v0.0.34 | Barra de formatos, Copiar formato, asistente de fórmulas (lista al escribir «=»), pegado especial, «Varias hojas» de cada planilla, tira de planillas arriba y recálculo al borrar una celda |
 | v0.1.0 | Cálculos al pie de la Grilla (Suma, Recuento, Promedio y más), ordenar pestañas de planillas y de hojas arrastrando, e Índice de planillas (vínculos, fechas, hojas, columnas propias, buscar y ordenar) |
+| v0.1.1 | Pie con porcentajes (% y decimal), Largo y fechas en varios formatos; flechas ◀ ▶ en las pestañas de hojas y planillas; volver al mismo lugar al cambiar de hoja o planilla; Eliminar filas/columnas (también las vacías del final) y varias a la vez; insertar preguntando cuántas |

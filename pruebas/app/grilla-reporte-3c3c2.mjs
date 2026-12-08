@@ -157,6 +157,7 @@ check('zoom 100 %: vuelve al ancho de antes', Math.abs(G.sw - sw0) < sw0 * 0.01,
 await setName('A1');
 await page.$eval('#grid thead th[data-c="0"]', (x) => x.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))); await wait(250);
 const ins = await menuRe('Insertar.*columna.*izquierda');
+await wait(200); await page.evaluate(() => { const i = document.getElementById('dialog-input'); if (i) [...document.querySelectorAll('#dialog-actions button')].pop().click(); }); await wait(300); // v0.1.1: cuántas (1)
 await wait(400);
 check('insertar una columna con muchas columnas', ins === true, String(ins));
 await setName('CA250');
