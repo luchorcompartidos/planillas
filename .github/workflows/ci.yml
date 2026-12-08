@@ -91,6 +91,11 @@ jobs:
         with:
           node-version: 22
       - run: npm install --no-audit --no-fund --legacy-peer-deps
+      # Error pasajero de npm con las dependencias opcionales (npm/cli#4828): a veces no instala el binario de rollup
+      # para Linux y vite build falla con «Cannot find module @rollup/rollup-linux-x64-gnu» (Planillas v0.2.1). Si falta,
+      # se instala el de la misma versión de rollup.
+      - name: Binario de rollup (si npm no lo instaló)
+        run: node -e "require('@rollup/rollup-linux-x64-gnu')" 2>/dev/null || npm install --no-save --no-audit --no-fund --legacy-peer-deps "@rollup/rollup-linux-x64-gnu@$(node -p "require('rollup/package.json').version")"
       - run: npm run build
         env:
           VITE_APP_VERSION: ${{ needs.version.outputs.version }}
@@ -135,6 +140,11 @@ jobs:
           distribution: temurin
           java-version: 21
       - run: npm install --no-audit --no-fund --legacy-peer-deps
+      # Error pasajero de npm con las dependencias opcionales (npm/cli#4828): a veces no instala el binario de rollup
+      # para Linux y vite build falla con «Cannot find module @rollup/rollup-linux-x64-gnu» (Planillas v0.2.1). Si falta,
+      # se instala el de la misma versión de rollup.
+      - name: Binario de rollup (si npm no lo instaló)
+        run: node -e "require('@rollup/rollup-linux-x64-gnu')" 2>/dev/null || npm install --no-save --no-audit --no-fund --legacy-peer-deps "@rollup/rollup-linux-x64-gnu@$(node -p "require('rollup/package.json').version")"
       - run: npm run build
         env:
           VITE_APP_VERSION: ${{ env.VERSION }}
