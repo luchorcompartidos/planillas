@@ -96,11 +96,14 @@
     <nav class="hojabar" id="hojabar" aria-label="Hojas de la planilla" hidden></nav>
     <div class="statbar" id="statbar" hidden><button class="st-btn" id="st-btn" type="button" aria-label="Cálculos de las celdas elegidas (tocar para elegir cuáles se ven)"></button></div>
     <nav class="bottombar" id="grid-bar" aria-label="Acciones">
-      <button class="tool" id="btn-copy" type="button">Copiar</button>
-      <button class="tool" id="btn-cut" type="button">Cortar</button>
-      <button class="tool" id="btn-paste" type="button">Pegar</button>
-      <button class="tool" id="btn-clear" type="button">Borrar</button>
-      <button class="tool" id="btn-more" type="button">Más…</button>
+      <div class="gb-scroll">
+        <button class="tool" id="btn-copy" type="button">Copiar</button>
+        <button class="tool" id="btn-cut" type="button">Cortar</button>
+        <button class="tool" id="btn-paste" type="button">Pegar</button>
+        <button class="tool" id="btn-clear" type="button">Borrar</button>
+        <span class="gb-extra" id="gb-extra"></span>
+      </div>
+      <button class="tool gb-more" id="btn-more" type="button">Más…</button>
     </nav>
     <nav class="bottombar ficha-bar" id="ficha-bar" aria-label="Registros" hidden>
       <button class="tool" id="f-prev" type="button" aria-label="Registro anterior">◀</button>

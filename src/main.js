@@ -53,6 +53,7 @@ import {
   quoteSheet, transposeRefs,
 } from './formulas.js';
 import { fillLine } from './relleno.js';
+import { richHtml, setRun, clearRuns, shiftRuns, allHave } from './texto-rico.js';
 import { formatRaw, formatNumber, isDateNf } from './formato.js';
 import { takeBase, diff as histDiff, advance as histAdvance, apply as histApply, autoLabel, makeHistory } from './historial.js';
 import { initPwa, canOfferInstall, installApp } from './pwa.js';
@@ -126,9 +127,24 @@ const bkey = () => (!sheet ? null : `${sheet.id}@hojas`); // Deshacer de las hoj
 const getCell = (r, c) => sheet.cells[ref(r, c)] || '';
 function setCell(r, c, v) {
   const k = ref(r, c);
+  rtFollow(k, v); // v0.2.1: el formato de una parte del texto sigue a sus letras
   if (v === '' || v == null) delete sheet.cells[k]; else sheet.cells[k] = v;
   save();
 }
+// ---------- Formato en una parte del texto (v0.2.1; tramos en styles[k].rt, ver texto-rico.js) ----------
+// Texto que admite formato por partes: escrito a mano, no fórmula ni número
+const rtOk = (raw) => typeof raw === 'string' && raw !== '' && !isFormula(raw) && !toNumber(raw);
+function rtFollow(k, v) {
+  const st = sheet.styles && sheet.styles[k];
+  if (!st || !st.rt) return;
+  const nt = v == null ? '' : String(v);
+  const rt = rtOk(nt) ? shiftRuns(st.rt, sheet.cells[k] || '', nt) : null;
+  const ns = { ...st };
+  if (rt) ns.rt = rt; else delete ns.rt;
+  if (Object.keys(ns).length) sheet.styles[k] = ns; else delete sheet.styles[k];
+}
+// Contenido de una celda dibujada: con tramos, en partes; si no, el texto (v: lo que se ve; raw: lo escrito)
+const cellInner = (v, raw, st) => (st && st.rt && v === raw && rtOk(raw) ? richHtml(raw, st.rt, esc, st) : esc(v));
 // ---------- Fórmulas y formatos (v0.0.18) ----------
 // sheet.cells guarda lo escrito (también «=SUMA(A1:A3)»); el resultado se calcula con makeCalc (una vez por cambio).
 let calc = null; let calcGen = 0; let calcAt = -1; let dLook = null;
@@ -635,7 +651,7 @@ function render() {
         if (M.r2 > M.r1) span += ` rowspan="${M.r2 - M.r1 + 1}"`;
         cls = `${cls} mg`.trim();
       } else css = wCss[c] + hCss + cellCss(styles[k], !!hp || wrapRows.has(r), anyBd ? edges(r, c) : undefined);
-      h += `<td data-r="${r}" data-c="${c}"${span}${cls ? ` class="${cls}"` : ''}${css ? ` style="${css}"` : ''}>${esc(v)}</td>`;
+      h += `<td data-r="${r}" data-c="${c}"${span}${cls ? ` class="${cls}"` : ''}${css ? ` style="${css}"` : ''}>${cellInner(v, raw, styles[k])}</td>`;
      }
      if (cw && qi === 1) h += cspc('td', rpx);
     }
@@ -947,7 +963,8 @@ function paintCell(r, c) {
   const td = cellEl(r, c);
   if (!td) return;
   const raw = getCell(r, c);
-  td.textContent = shown(r, c);
+  const st = sheet.styles[ref(r, c)];
+  if (st && st.rt) td.innerHTML = cellInner(shown(r, c), raw, st); else td.textContent = shown(r, c);
   const cls = cellCls(r, c, raw);
   td.classList.toggle('num', cls === 'num');
   td.classList.toggle('err', cls === 'err');
@@ -1637,6 +1654,7 @@ function openCellMenu(focus) {
     { label: `Cortar ${rectName(R)}`, fn: () => copySel(true) },
     { label: `Pegar en ${multi ? rectName(R) : ref(r, c)}`, fn: () => pasteSel() },
     { label: 'Pegado especial… (valores, formato, transponer…)', fn: pasteMenu },
+    ...(!multi && rtOk(getCell(r, c)) ? [{ label: 'Formato de una parte del texto…', fn: showRich }] : []),
     { label: `Copiar formato de ${rectName(R)} (después tocá dónde va)`, fn: brushStart },
     { label: `Rellenar hacia abajo${hasKeyboard() ? ' (Ctrl+D)' : ''}`, fn: fillDown, disabled: R.r2 === R.r1 && R.r1 === 0 },
     { label: `Rellenar a la derecha${hasKeyboard() ? ' (Ctrl+R)' : ''}`, fn: fillRight, disabled: R.c2 === R.c1 && R.c1 === 0 },
@@ -3795,7 +3813,7 @@ function renderReport() {
   const cellHtml = (r, c) => {
     const v = val(r, c); const w = shown(r, c);
     const t = tags.get(c);
-    if (!t || !v.trim()) return esc(w);
+    if (!t || !v.trim()) return cellInner(w, sheet.cells[ref(r, c)], sheet.styles[ref(r, c)]); // v0.2.1: con formato por partes
     return `<span class="tag ${c === g ? 'tn' : `t${t.color.get(v.trim())}`}">${esc(w)}</span>`;
   };
   const claro = reporte.classList.contains('claro');
@@ -5302,6 +5320,7 @@ fbPop.addEventListener('click', (e) => {
   const f = b.dataset.pf; const v = b.dataset.v || '';
   if (f === 'more') { fbClose(); showFmt(); return; }
   if (f === 'bd') { setBorders(v); fbClose(); return; }
+  if (f === 'fc' && rtPend) { const pk = rtPend; rtPend = null; fbClose(); rtApply(pk, 'fc', v || null); return; } // v0.2.1
   if (f === 'fc') setFmt('fc', v, v ? 'Color del texto' : 'Color automático');
   else if (f === 'bg') setFmt('bg', v, v ? 'Relleno' : 'Sin relleno');
   else if (f === 'nf') { const o = NF_OPTS.find(([x]) => x === v); setFmt('nf', v, `Formato: ${o ? o[1] : v}`); } else if (f === 'fs') setFmt('fs', v ? +v : 0, v ? `Tamaño: ${v} pt` : 'Tamaño normal');
@@ -5326,6 +5345,8 @@ if (fmtBar) {
     const q = b.dataset.q;
     if (q !== 'brush' && brush) brushStop(false);
     const st = sheet.styles[ref(sel.r, sel.c)] || {};
+    if (FMT_TXT[q]) { const pk = editPick(); if (pk) { rtApply(pk, q, 'toggle'); return; } } // v0.2.1: solo lo elegido
+    if (q === 'fc') rtPend = editPick(); else rtPend = null;
     if (q === 'brush') brushStart();
     else if (FMT_TXT[q]) toggleFmt(q);
     else if (q === 'left' || q === 'center' || q === 'right') setAlign('ha', st.ha === q ? '' : q);
@@ -5590,10 +5611,13 @@ function showAjustes() {
     + '<small>Pestaña «Índice» al principio de la tira (y en ⋮): todas las planillas con su vínculo, fechas y columnas propias.</small></span></label>'
     + '<div class="aj-sec">Cálculos al pie de la Grilla (en este dispositivo)</div>'
     + `<div id="aj-st">${stChecks()}</div>`
+    + '<div class="aj-sec">Botones de la barra de abajo (en este dispositivo)</div>'
+    + `<div id="aj-qb">${qbChecks()}</div>`
     + '<div class="aj-sec">Fórmulas (en este dispositivo)</div>'
     + `<label class="aj-row"><input type="checkbox" id="aj-parcial"${prefOn(PART_COPY_KEY) ? ' checked' : ''}><span><b>Copiar el cálculo parcial</b><br>`
     + '<small>Al elegir una parte de una fórmula (por ejemplo SUMA(A1:A3)), el pie muestra su resultado y se copia como texto «SUMA(A1:A3) = 15».</small></span></label>');
   areaWire($('aj-areas'));
+  qbWire($('aj-qb'));
   $('aj-parcial').addEventListener('change', (e) => prefSet(PART_COPY_KEY, e.target.checked));
   stWire($('aj-st'));
   $('aj-ix').addEventListener('change', (e) => { prefSet(IX_SHOW_KEY, e.target.checked); if (!e.target.checked) closeIndice(); paintFileBar(true); });
@@ -5894,6 +5918,210 @@ function showAreas() {
     back.addEventListener('contextmenu', (e) => { e.preventDefault(); showAreas(); });
   }
   applyAreas();
+}
+
+
+// ======================================================================================================================
+// v0.2.1 (etapa 3 de las mejoras del 2026-12-08): formato en una parte del texto de una celda y botones de acción
+// rápida en la barra de abajo (pegado especial y más)
+// ======================================================================================================================
+
+// ---------- Formato en una parte del texto (v0.2.1) ----------
+// Dos formas: (1) escribiendo en una celda de texto, elegir una parte y tocar N, K, S, ab o el color de la barra de
+// formatos: va solo a esa parte (la edición se confirma para que se vea); (2) Más… → «Formato de una parte del texto…»:
+// el texto con su formato a la vista, se elige una parte y se tocan los botones (se ve en el momento). Con Deshacer.
+// Se ve en la Grilla y en el Reporte y va al .xlsx (texto enriquecido de Excel); al escribir en la celda, cada parte
+// sigue a sus letras (rtFollow). Solo en texto escrito (no en fórmulas ni números).
+let rtPend = null; // parte elegida al abrir los colores de la barra de formatos
+function editPick() {
+  const el = document.activeElement;
+  if (!editing || (el !== formula && el !== cellEd)) return null;
+  const a = el.selectionStart; const z = el.selectionEnd;
+  const text = el.value.replace(/\n+$/, '');
+  if (a == null || z == null || z <= a || !rtOk(text)) return null;
+  if (a <= 0 && z >= text.length) return null; // todo el texto: a la celda entera, como siempre
+  return { r: sel.r, c: sel.c, a, z: Math.min(z, text.length) };
+}
+const RT_TXT = { b: 'Negrita', i: 'Cursiva', u: 'Subrayado', s: 'Tachado', fc: 'Color' };
+// Aplica a la parte [a, z) de la celda (r, c): val 'toggle' (prende o apaga), 1/0, un color o null (el de la celda)
+function rtApply({ r, c, a, z }, key, val) {
+  commit();
+  if (isRO()) { roNotice(); return; }
+  const k = ref(r, c); const text = sheet.cells[k] || '';
+  if (!rtOk(text) || z <= a) return;
+  const st = sheet.styles[k] || {};
+  if (val === 'toggle') val = allHave(st.rt, text, a, z, key, st) ? 0 : 1;
+  const rt = setRun(st.rt, text, a, z, key, val, st);
+  const part = text.slice(a, z);
+  const label = `${RT_TXT[key]}${key === 'fc' ? (val ? '' : ' automático') : val ? '' : ' (sacada)'} en «${part.length > 18 ? `${part.slice(0, 17)}…` : part}» (${ref(r, c)})`;
+  const keep = { sel, far };
+  withUndo(label, () => {
+    const ns = { ...st };
+    if (rt) ns.rt = rt; else delete ns.rt;
+    if (Object.keys(ns).length) sheet.styles[k] = ns; else delete sheet.styles[k];
+  });
+  sel = keep.sel; far = keep.far; paintSelection();
+}
+// Diálogo: el texto con su formato; se elige una parte y se tocan los botones. Lo hecho se aplica con «Listo».
+function offsetIn(box, node, off) {
+  let n = 0;
+  const w = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+  for (let t = w.nextNode(); t; t = w.nextNode()) {
+    if (t === node) return n + off;
+    n += t.nodeValue.length;
+  }
+  if (node === box) { let m = 0; for (let i = 0; i < off && i < box.childNodes.length; i++) m += box.childNodes[i].textContent.length; return m; }
+  return n;
+}
+function pointAt(box, pos) {
+  const w = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+  let n = 0; let last = null;
+  for (let t = w.nextNode(); t; t = w.nextNode()) { last = t; if (pos <= n + t.nodeValue.length) return [t, pos - n]; n += t.nodeValue.length; }
+  return last ? [last, last.nodeValue.length] : [box, 0];
+}
+function showRich() {
+  commit();
+  if (isRO()) { roNotice(); return; }
+  const { r, c } = sel; const k = ref(r, c); const text = sheet.cells[k] || '';
+  if (!rtOk(text)) { snack('El formato por partes es para celdas con texto escrito (no fórmulas ni números)'); return; }
+  const st = sheet.styles[k] || {};
+  let rt = st.rt || null; let pick = null;
+  const swatch = FC_COLS.filter((x) => x !== '#FFFFFF').map((x) => `<button type="button" class="sw" data-rk="fc" data-v="${x}" style="background:${x}" aria-label="Color ${x}"></button>`).join('');
+  openDialog(`Formato de una parte del texto (${ref(r, c)})`, '<p class="st-nota">Elegí una parte del texto (con el dedo: mantené apretado y mové las manijas) y tocá un formato.</p>'
+    + `<div class="rt-ed" id="rt-ed" style="${esc(cellCss(st, false, null))}"></div>`
+    + '<div class="rt-bar" id="rt-bar"><button type="button" class="rt-b" data-rk="b"><b>N</b></button><button type="button" class="rt-b" data-rk="i"><i>K</i></button>'
+    + '<button type="button" class="rt-b" data-rk="u"><u>S</u></button><button type="button" class="rt-b" data-rk="s"><s>ab</s></button>'
+    + `<button type="button" class="rt-b rt-x" data-rk="x">Sin formato</button></div><div class="rt-sw fm-sw"><button type="button" class="sw sw-none" data-rk="fc" data-v="" aria-label="Color de la celda">A</button>${swatch}</div>`
+    + '<p class="rt-pick" id="rt-pick">Nada elegido</p>',
+  [{ label: 'Cancelar', value: null }, { label: 'Listo', value: 'ok' }]);
+  const box = $('rt-ed'); const info = $('rt-pick');
+  const draw = () => { box.innerHTML = richHtml(text, rt, esc, st); };
+  const restore = () => {
+    if (!pick) return;
+    try { const sl = window.getSelection(); const rg = document.createRange(); const [n1, o1] = pointAt(box, pick.a); const [n2, o2] = pointAt(box, pick.z); rg.setStart(n1, o1); rg.setEnd(n2, o2); sl.removeAllRanges(); sl.addRange(rg); } catch { /* nada */ }
+  };
+  const showPick = () => { info.textContent = pick ? `Elegido: «${text.slice(pick.a, pick.z)}»` : 'Nada elegido'; };
+  const onSel = () => {
+    if ($('dialog').hidden) { document.removeEventListener('selectionchange', onSel); return; }
+    const sl = window.getSelection();
+    if (!sl || !sl.rangeCount) return;
+    const rg = sl.getRangeAt(0);
+    if (!box.contains(rg.startContainer) || !box.contains(rg.endContainer)) return; // tocó un botón: queda lo de antes
+    const a = offsetIn(box, rg.startContainer, rg.startOffset); const z = offsetIn(box, rg.endContainer, rg.endOffset);
+    pick = z > a ? { a: Math.min(a, z), z: Math.max(a, z) } : null;
+    showPick();
+  };
+  document.addEventListener('selectionchange', onSel);
+  draw();
+  const act = (b) => {
+    if (!pick) { info.textContent = 'Primero elegí una parte del texto'; return; }
+    const rk = b.dataset.rk;
+    if (rk === 'x') rt = clearRuns(rt, text, pick.a, pick.z);
+    else if (rk === 'fc') rt = setRun(rt, text, pick.a, pick.z, 'fc', b.dataset.v || null, st);
+    else rt = setRun(rt, text, pick.a, pick.z, rk, allHave(rt, text, pick.a, pick.z, rk, st) ? 0 : 1, st);
+    draw(); restore(); showPick();
+  };
+  for (const b of $('dialog-body').querySelectorAll('[data-rk]')) {
+    b.addEventListener('pointerdown', (e) => e.preventDefault()); // no se pierde lo elegido
+    b.addEventListener('click', () => act(b));
+  }
+  dialogDone = (v) => {
+    document.removeEventListener('selectionchange', onSel);
+    if (v == null) return;
+    if (JSON.stringify(rt || null) === JSON.stringify(st.rt || null)) return;
+    const keep = { sel, far };
+    withUndo(`Formato de una parte del texto (${ref(r, c)})`, () => {
+      const ns = { ...(sheet.styles[k] || {}) };
+      if (rt) ns.rt = rt; else delete ns.rt;
+      if (Object.keys(ns).length) sheet.styles[k] = ns; else delete sheet.styles[k];
+    });
+    sel = keep.sel; far = keep.far; paintSelection();
+  };
+}
+
+// ---------- Botones de acción rápida en la barra de abajo (v0.2.1) ----------
+// Después de Copiar, Cortar, Pegar y Borrar, los que se elijan (⋮ → Configuración…; de cada dispositivo). Si no entran,
+// la barra se desliza; «Más…» queda siempre a la derecha. Por defecto: los del pegado especial más usados, Copiar formato
+// y Autosuma (pedido: aprovechar el espacio con accesos directos).
+const QB_KEY = 'planillas-botones'; // [claves] elegidas (de cada dispositivo)
+const QB = [
+  { k: 'pe', t: 'Pegado esp.…', d: 'Pegado especial (todas las opciones)', fn: () => pasteMenu() },
+  { k: 'pv', t: 'Pegar valores', d: 'Solo los valores (sin fórmulas ni formato)', fn: () => pasteSel(null, 'valores') },
+  { k: 'pf', t: 'Pegar formato', d: 'Solo el formato', fn: () => pasteSel(null, 'formato') },
+  { k: 'pfo', t: 'Pegar fórmulas', d: 'Solo las fórmulas (sin formato)', fn: () => pasteSel(null, 'formulas') },
+  { k: 'pl', t: 'Pegar vínculo', d: 'Fórmulas que apuntan a lo copiado (=A1)', fn: () => pasteSel(null, 'vinculo') },
+  { k: 'pt', t: 'Transponer', d: 'Pegar con filas y columnas cambiadas', fn: () => pasteSel(null, 'transponer') },
+  { k: 'br', t: 'Brocha', d: 'Copiar formato (después tocá dónde va)', fn: () => brushStart() },
+  { k: 'as', t: 'Σ Autosuma', d: 'Suma de los números de arriba (o de la izquierda)', fn: () => autoSum() },
+  { k: 'rt', t: 'Formato parcial', d: 'Formato de una parte del texto de la celda', fn: () => showRich() },
+  { k: 'az', t: 'A → Z', d: 'Ordenar las filas por la columna de la celda', fn: () => { commit(); sortBy(sel.c, false); } },
+  { k: 'za', t: 'Z → A', d: 'Ordenar al revés', fn: () => { commit(); sortBy(sel.c, true); } },
+  { k: 'if', t: '+ Filas', d: 'Insertar filas arriba de lo elegido', fn: () => { const R = rect(); insertRows(R.r1, R.r2 - R.r1 + 1, `Insertar filas arriba de la ${R.r1 + 1}`); } },
+  { k: 'ef', t: '− Filas', d: 'Eliminar las filas elegidas', fn: () => { const R = rect(); deleteRows(R.r1, R.r2 - R.r1 + 1); } },
+];
+const QB_DEF = ['pe', 'pv', 'pf', 'pfo', 'pl', 'br', 'as'];
+function qbGet() { try { const a = JSON.parse(localStorage.getItem(QB_KEY)); if (Array.isArray(a)) return a.filter((k) => QB.some((x) => x.k === k)); } catch { /* nada */ } return [...QB_DEF]; }
+function qbSet(list) { try { localStorage.setItem(QB_KEY, JSON.stringify(list)); } catch { /* nada */ } paintQuick(); }
+function paintQuick() {
+  const box = $('gb-extra');
+  if (!box) return;
+  const on = qbGet();
+  box.innerHTML = QB.filter((x) => on.includes(x.k)).map((x) => `<button class="tool qb" type="button" data-qb="${x.k}" title="${esc(x.d)}">${esc(x.t)}</button>`).join('');
+}
+{
+  const box = $('gb-extra');
+  if (box) {
+    box.addEventListener('pointerdown', (e) => { if (e.target.closest('button')) e.preventDefault(); });
+    box.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-qb]');
+      if (!b || !sheet) return;
+      const x = QB.find((q) => q.k === b.dataset.qb);
+      if (!x) return;
+      if (isRO() && x.k !== 'br') { roNotice(); return; }
+      x.fn();
+    });
+  }
+  paintQuick();
+}
+const qbChecks = () => { const on = qbGet(); return QB.map((x) => `<label class="aj-row"><input type="checkbox" data-qb-on="${x.k}"${on.includes(x.k) ? ' checked' : ''}><span><b>${esc(x.t)}</b><br><small>${esc(x.d)}</small></span></label>`).join(''); };
+function qbWire(box) {
+  box.querySelectorAll('[data-qb-on]').forEach((x) => x.addEventListener('change', () => {
+    const cur = qbGet().filter((k) => k !== x.dataset.qbOn);
+    if (x.checked) cur.push(x.dataset.qbOn);
+    qbSet(QB.map((q) => q.k).filter((k) => cur.includes(k)));
+  }));
+}
+// Autosuma (como Excel): con un rango elegido, la suma va debajo (o a la derecha si es una fila); con una celda, suma los
+// números seguidos de arriba (o, si no hay, los de la izquierda)
+function autoSum() {
+  commit();
+  if (isRO()) { roNotice(); return; }
+  const R = rect();
+  const num = (r, c) => { const raw = getCell(r, c); if (raw === '' || raw == null) return false; if (isFormula(raw)) return typeof resultAt(r, c) === 'number'; return !!toNumber(raw); };
+  let at; let rg;
+  if (isRange()) {
+    if (R.r1 === R.r2) { at = { r: R.r1, c: R.c2 + 1 }; rg = `${ref(R.r1, R.c1)}:${ref(R.r1, R.c2)}`; } else { at = { r: R.r2 + 1, c: R.c1 }; rg = `${ref(R.r1, R.c1)}:${ref(R.r2, R.c1)}`; }
+    if (R.c2 > R.c1 && R.r2 > R.r1) { // varias columnas: una suma debajo de cada una
+      withUndo(`Autosuma debajo de ${rectName(R)}`, () => {
+        if (R.r2 + 1 >= sheet.rows) sheet.rows = R.r2 + 2;
+        for (let c = R.c1; c <= R.c2; c++) { rtFollow(ref(R.r2 + 1, c), ''); sheet.cells[ref(R.r2 + 1, c)] = `=SUMA(${ref(R.r1, c)}:${ref(R.r2, c)})`; }
+      });
+      select(R.r2 + 1, R.c1); return;
+    }
+  } else {
+    let r = sel.r - 1; while (r >= 0 && num(r, sel.c)) r--;
+    if (r < sel.r - 1) rg = `${ref(r + 1, sel.c)}:${ref(sel.r - 1, sel.c)}`;
+    else { let c = sel.c - 1; while (c >= 0 && num(sel.r, c)) c--; if (c < sel.c - 1) rg = `${ref(sel.r, c + 1)}:${ref(sel.r, sel.c - 1)}`; }
+    if (!rg) { snack('Autosuma: no hay números arriba ni a la izquierda de la celda (elegí el rango a sumar)'); return; }
+    at = { r: sel.r, c: sel.c };
+  }
+  withUndo(`Autosuma en ${ref(at.r, at.c)}: =SUMA(${rg})`, () => {
+    if (at.r >= sheet.rows) sheet.rows = at.r + 1;
+    if (at.c >= sheet.cols) sheet.cols = at.c + 1;
+    rtFollow(ref(at.r, at.c), '');
+    sheet.cells[ref(at.r, at.c)] = `=SUMA(${rg})`;
+  });
+  select(at.r, at.c);
 }
 
 // ---------- Ordenar pestañas arrastrando (v0.0.35) ----------

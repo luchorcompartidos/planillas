@@ -13,6 +13,7 @@ import { parseRef, ref, toNumber, toDate, colName, parseRange, rangeName } from 
 import { translateFormula, isFormula, makeBook, exportResult, valueText, autoNf, dateLook } from './formulas.js';
 import { hojasData, checkName, nextName as nextHojaName, NAME0 } from './hojas.js';
 import { isDateNf, formatNumber } from './formato.js';
+import { runsToChars, charsToRuns } from './texto-rico.js';
 
 export { toNumber, toDate };
 
@@ -132,14 +133,34 @@ function readValue(v, cell, lost) {
       lost.formulas++;
       return readValue(v.result, cell, lost);
     }
-    if (v.richText) {
-      if (v.richText.filter((r) => r.font).length > 1) lost.rich++;
-      return v.richText.map((r) => r.text).join('');
-    }
+    if (v.richText) return v.richText.map((r) => r.text).join(''); // el formato de cada parte: richRuns (v0.2.1)
     if (v.hyperlink != null) { lost.links++; return typeof v.text === 'string' ? v.text : readValue(v.text, cell, lost); }
     if (v.error) return v.error;
   }
   return String(v);
+}
+
+// Partes de un texto enriquecido de Excel → tramos (solo lo que difiere del formato de la celda)
+function richRuns(parts, st, n, def, lost) {
+  const runs = []; let at = 0; let other = false;
+  for (const fr of parts) {
+    const t = String(fr.text || ''); const f = fr.font;
+    if (f && t) {
+      const o = {};
+      const b = !!f.bold; const i = !!f.italic; const u = !!(f.underline && f.underline !== 'none'); const x = !!f.strike;
+      if (b !== !!st.b) o.b = b ? 1 : 0;
+      if (i !== !!st.i) o.i = i ? 1 : 0;
+      if (u !== !!st.u) o.u = u ? 1 : 0;
+      if (x !== !!st.s) o.s = x ? 1 : 0;
+      const fc = colorOf(f.color) || '#000000';
+      if (fc.toUpperCase() !== String(st.fc || '#000000').toUpperCase()) o.fc = fc;
+      if ((f.name && f.name !== (st.fn || def.name)) || (f.size && f.size !== (st.fs || def.size))) other = true;
+      if (Object.keys(o).length) runs.push([at, at + t.length, o]);
+    }
+    at += t.length;
+  }
+  if (other) lost.rich++;
+  return charsToRuns(runsToChars(runs, n));
 }
 
 /* ---------- Importar ---------- */
@@ -171,7 +192,7 @@ export function lostMessages(lost) {
   add(lost.notes, '1 comentario: no se importa.', '# comentarios: no se importan.');
   add(lost.notesAny, 'Comentarios: no se importan.', '');
   add(lost.links, '1 hipervínculo: queda solo el texto.', '# hipervínculos: queda solo el texto.');
-  add(lost.rich, '1 celda con varios formatos dentro del texto: queda un solo formato.', '# celdas con varios formatos dentro del texto: queda un solo formato.');
+  add(lost.rich, '1 celda con partes en otra fuente o tamaño: quedan con la de la celda (negrita, cursiva, subrayado, tachado y color sí).', '# celdas con partes en otra fuente o tamaño: quedan con la de la celda (negrita, cursiva, subrayado, tachado y color sí).');
   add(lost.hiddenRows, '1 fila oculta: ahora se ve.', '# filas ocultas: ahora se ven.');
   add(lost.hiddenCols, '1 columna oculta: ahora se ve.', '# columnas ocultas: ahora se ven.');
   add(lost.patterns + lost.gradients, '1 relleno con trama o degradé: quedó como color liso.', '# rellenos con trama o degradé: quedaron como color liso.');
@@ -317,7 +338,12 @@ function readSheet(ws, name, lost) {
         continue;
       }
       const text = readValue(cell.value, cell, lost);
-      const st = readStyle(cell, def, lost);
+      let st = readStyle(cell, def, lost);
+      // Texto con partes en otro formato (v0.2.1): tramos en st.rt (negrita, cursiva, subrayado, tachado y color)
+      if (cell.value && Array.isArray(cell.value.richText) && text) {
+        const rt = richRuns(cell.value.richText, st || {}, text.length, def, lost);
+        if (rt) st = { ...(st || {}), rt };
+      }
       if (cell.note) lost.notes++;
       if (text !== '') file.cells[k] = text;
       if (st) file.styles[k] = st;
@@ -506,6 +532,29 @@ function writeSheet(ws, file, calc, names) {
     if (st.fn) font.name = st.fn;
     if (st.fs) font.size = st.fs;
     if (Object.keys(font).length) cell.font = { name: 'Calibri', size: 11, ...font };
+    // Partes del texto con otro formato (v0.2.1): texto enriquecido de Excel
+    if (st.rt && typeof cell.value === 'string' && cell.value === raw) {
+      const chars = runsToChars(st.rt, raw.length);
+      const fontAt = (f) => {
+        const o = { name: st.fn || 'Calibri', size: st.fs || 11 };
+        const g = (k) => (f && f[k] !== undefined ? f[k] : st[k]);
+        if (g('b')) o.bold = true;
+        if (g('i')) o.italic = true;
+        if (g('u')) o.underline = (f && f.u !== undefined) || st.u === 1 ? true : st.u;
+        if (g('s')) o.strike = true;
+        const fc = (f && f.fc) || st.fc;
+        if (fc) o.color = argb(fc);
+        return o;
+      };
+      const parts = []; let i = 0;
+      while (i < raw.length) {
+        let j = i + 1;
+        while (j < raw.length && JSON.stringify(chars[j]) === JSON.stringify(chars[i])) j++;
+        parts.push({ text: raw.slice(i, j), font: fontAt(chars[i]) });
+        i = j;
+      }
+      if (parts.length > 1) cell.value = { richText: parts };
+    }
     if (st.bg) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: argb(st.bg) };
     // Texto con renglones (v0.0.33): con «Ajustar texto», si no Excel lo muestra en una sola línea
     const nl = typeof raw === 'string' && raw.indexOf('\n') >= 0 && !isFormula(raw);

@@ -833,3 +833,26 @@ body.despejado .share-banner { display: none !important; }
 .despejar-off[hidden] { display: none; }
 .despejar-off:active { background: rgba(20,87,58,.95); }
 .aj-acc { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+
+/* ---------- v0.2.1 ---------- */
+/* Barra de abajo: Copiar, Cortar, Pegar, Borrar y los botones elegidos se deslizan; «Más…» queda fija a la derecha */
+#grid-bar { overflow: hidden; }
+.gb-scroll { display: flex; gap: 6px; flex: 1; min-width: 0; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+.gb-scroll::-webkit-scrollbar { display: none; }
+.gb-extra { display: contents; }
+#grid-bar .gb-scroll .tool { flex: 1 0 auto; min-width: 58px; padding: 8px 8px; white-space: nowrap; }
+#grid-bar .gb-more { flex: none; padding: 8px 10px; }
+#grid-bar .tool.qb { background: #F4FAF6; border-color: #B7D9C4; color: var(--verde); }
+/* Formato de una parte del texto */
+.grid td .rt, .rep td .rt { white-space: inherit; }
+.rt-ed {
+  border: 1px solid var(--encab-borde); border-radius: 6px; padding: 10px 12px; min-height: 44px; max-height: 40vh; overflow-y: auto;
+  font-size: 17px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; background: #fff;
+  -webkit-user-select: text; user-select: text; -webkit-touch-callout: default;
+}
+.rt-bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 6px; }
+.rt-b { min-width: 44px; height: 38px; border: 1px solid var(--encab-borde); border-radius: 6px; background: #fff; font-size: 17px; color: var(--texto); }
+.rt-b:active { background: var(--verde-claro); border-color: var(--verde); }
+.rt-x { font-size: 14px; padding: 0 10px; }
+.rt-sw { margin-bottom: 4px; }
+.rt-pick { margin: 6px 0 0; font-size: 13px; color: var(--texto-2); }
