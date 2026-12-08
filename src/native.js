@@ -80,11 +80,14 @@ export async function deliverFile(filename, blob) {
 // (android-extra/java/PortapapelesPlugin.java, copiado de ANote...): la WebView no deja leer el portapapeles
 // desde JavaScript. ClipboardManager existe desde Android 3: anda en Android 5.
 const Portapapeles = registerPlugin('Portapapeles');
-export async function clipboardWrite(text) {
+// quiet (v0.1.2): sin el último recurso (un cuadro de texto oculto con «copiar»), que le saca el foco a lo que se está
+// escribiendo; para copiar mientras se edita (cálculo parcial de la barra de fórmula)
+export async function clipboardWrite(text, { quiet = false } = {}) {
   if (isNative) {
     try { await Portapapeles.escribir({ texto: text }); return true; } catch { /* se prueba lo de la web */ }
   }
   try { await navigator.clipboard.writeText(text); return true; } catch { /* sin permiso */ }
+  if (quiet) return false;
   try {
     const ta = document.createElement('textarea');
     ta.value = text; ta.setAttribute('readonly', '');

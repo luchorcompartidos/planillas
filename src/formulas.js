@@ -790,6 +790,22 @@ export function makeCalc(cells, book = null) {
     _cell: cell, _range: range, // para las fórmulas de otras hojas (makeBook)
     // Valor de la celda "A1": número, texto, VERDADERO/FALSO, FErr o null (vacía)
     get(k) { if (!warm) warmUp(); const p = parseRef(k); return p ? cell(p.r, p.c) : null; },
+    // Cálculo de una expresión suelta (v0.1.2: lo elegido dentro de una fórmula en la barra), sin guardarlo. Un rango
+    // solo (A1:A3) devuelve { rng, vals (hasta 50), n } en vez de un valor; mal escrita: FErr con «mal escrita».
+    evalText(raw) {
+      if (!warm) warmUp();
+      const KEY = '\u0000sel';
+      busy.add(KEY);
+      try {
+        const x = ev(parseFormula(raw));
+        if (x && x.rng) return { rng: true, vals: x.vals.slice(0, 50), n: x.vals.length };
+        const v = scalar(x);
+        if (typeof v === 'number' && !Number.isFinite(v)) return new FErr(E.NUM, 'Número fuera de rango');
+        return v === undefined ? 0 : v;
+      } catch (e) {
+        return e instanceof FErr ? e : new FErr(E.ERROR, 'No se pudo calcular');
+      } finally { busy.delete(KEY); }
+    },
     hasFormulas() { extent(); return keys.some((p) => isFormula(cells[ref(p.r, p.c)])); },
     // Tiene HOY() o AHORA(): el resultado cambia con el tiempo (se recalcula al volver a la app)
     hasVolatile() { extent(); return keys.some((p) => { const v = cells[ref(p.r, p.c)]; return isFormula(v) && VOLATILE.test(v); }); },

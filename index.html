@@ -20,6 +20,7 @@
       <button class="icon-btn hb" id="btn-undo" type="button" aria-label="Deshacer (Ctrl+Z)" title="Deshacer (Ctrl+Z)" disabled>↶</button>
       <button class="icon-btn hb" id="btn-redo" type="button" aria-label="Rehacer (Ctrl+Y)" title="Rehacer (Ctrl+Y)" disabled>↷</button>
       <button class="icon-btn cuenta" id="btn-cuenta" type="button" aria-label="Iniciar sesión (opcional)"></button>
+      <button class="icon-btn desp" id="btn-despejar" type="button" aria-pressed="false" aria-label="Despejar &quot;Visual&quot; de pantalla (esconde todas las áreas; mantener apretado: elegir cuáles)" title="Despejar «Visual» de pantalla (mantener apretado: elegir áreas)"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       <button class="icon-btn more" id="btn-file-menu" type="button" aria-label="Exportar, importar y más">⋮</button>
     </header>
     <nav class="filebar" id="filebar" aria-label="Planillas (tocar para abrir)" hidden></nav>
@@ -109,6 +110,9 @@
       <button class="tool" id="f-del" type="button">Borrar</button>
     </nav>
   </div>
+
+  <!-- v0.2.0: con la pantalla despejada, botón chico para volver a ver las áreas -->
+  <button class="despejar-off" id="despejar-off" type="button" aria-label="Volver a ver las áreas de la pantalla" title="Volver a ver las áreas (mantener apretado: elegir cuáles)" hidden><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
 
   <section class="files" id="files" aria-label="Mis planillas" hidden>
     <header class="appbar">

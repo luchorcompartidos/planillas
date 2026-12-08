@@ -795,3 +795,41 @@ body.idx-on #btn-undo, body.idx-on #btn-redo, body.idx-on .fxa { display: none !
 .fl-nav { align-self: center; height: 32px; color: #fff; margin-right: 1px; }
 .fl-nav:active:not(:disabled) { background: rgba(255,255,255,.2); border-radius: 8px; }
 @media (max-width: 380px) { .tab-nav { width: 26px; } }
+
+/* ---------- v0.2.0 ---------- */
+/* Lo elegido en la Grilla, más claro: un velo verde encima del color de cada celda y un borde alrededor de todo el rango */
+.grid td.rng {
+  background-image: linear-gradient(rgba(30,123,79,.16), rgba(30,123,79,.16)) !important;
+  box-shadow: var(--e-t, 0 0 transparent), var(--e-b, 0 0 transparent), var(--e-l, 0 0 transparent), var(--e-r, 0 0 transparent);
+}
+.grid td.rng.e-t { --e-t: inset 0 2px 0 var(--verde); }
+.grid td.rng.e-b { --e-b: inset 0 -2px 0 var(--verde); }
+.grid td.rng.e-l { --e-l: inset 2px 0 0 var(--verde); }
+.grid td.rng.e-r { --e-r: inset -2px 0 0 var(--verde); }
+.grid td.rng.sel { background-image: none !important; box-shadow: inset 0 0 0 2px var(--verde); }
+/* Edición: el cuadro de la celda no tapa otras celdas; la barra de fórmula muestra todo (ajustado al ancho) */
+.cell-ed { box-shadow: none; white-space: pre; overflow-wrap: normal; }
+.cell-ed.libre { box-shadow: 0 2px 8px rgba(0,0,0,.25); white-space: pre-wrap; overflow-wrap: anywhere; }
+.formula.exp { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Cálculo parcial en el pie (se ve también con el teclado abierto) */
+.kb-open .statbar.part { display: flex; }
+.st-part { color: var(--texto); }
+.st-part i { color: var(--texto-2); }
+.st-copiado { color: var(--verde); font-size: 12.5px; font-weight: 600; }
+/* Áreas de la pantalla (cada una se esconde aparte) y «Despejar» */
+.icon-btn.desp { padding: 4px; display: inline-flex; align-items: center; justify-content: center; }
+.icon-btn.desp[aria-pressed="true"] { background: rgba(255,255,255,.25); border-radius: 8px; }
+body.oc-vistas #viewbar, body.oc-formula #formula-bar, body.oc-hojas #hojabar,
+body.oc-pie #statbar:not(.part), body.oc-botones #grid-bar, body.oc-botones #ficha-bar { display: none !important; }
+body.despejado #app > .appbar, body.despejado #filebar, body.despejado #viewbar, body.despejado #formula-bar,
+body.despejado #fmtbar, body.despejado #hojabar, body.despejado #statbar:not(.part), body.despejado #grid-bar,
+body.despejado #ficha-bar, body.despejado .rep-bar, body.despejado .rep-herr, body.despejado .update-banner,
+body.despejado .share-banner { display: none !important; }
+.despejar-off {
+  position: fixed; top: calc(6px + env(safe-area-inset-top, 0px)); right: 6px; z-index: 30; width: 36px; height: 36px;
+  border: 0; border-radius: 50%; background: rgba(20,87,58,.78); color: #fff; display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 1px 4px rgba(0,0,0,.3); padding: 0;
+}
+.despejar-off[hidden] { display: none; }
+.despejar-off:active { background: rgba(20,87,58,.95); }
+.aj-acc { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }

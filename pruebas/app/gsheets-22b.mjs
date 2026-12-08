@@ -353,8 +353,9 @@ await W.gridKey('Enter'); // escribir en la celda
 await W.page.keyboard.type('uno');
 await W.page.keyboard.down('Alt'); await W.page.keyboard.press('Enter'); await W.page.keyboard.up('Alt');
 await W.page.keyboard.type('dos');
-const edH = await W.page.$eval('#cell-ed', (x) => [x.hidden, x.value, x.offsetHeight]);
-check('PC: Alt+Enter mete el salto y el cuadro crece', !edH[0] && edH[1] === 'uno\ndos' && edH[2] > 40, JSON.stringify(edH));
+const edH = await W.page.$eval('#cell-ed', (x) => [x.hidden, x.value, x.offsetHeight, document.getElementById('formula').offsetHeight]);
+// v0.2.0: el cuadro de la celda no crece (no tapa otras celdas); la barra de fórmula muestra los dos renglones
+check('PC: Alt+Enter mete el salto y la barra de fórmula crece', !edH[0] && edH[1] === 'uno\ndos' && edH[2] < 40 && edH[3] > 45, JSON.stringify(edH));
 await W.page.keyboard.press('Enter'); await wait(1500);
 f = await W.gfile();
 const td6 = await W.page.$eval('#grid td[data-r="5"][data-c="0"]', (x) => [x.classList.contains('ml'), x.offsetHeight, getComputedStyle(x).whiteSpace]);
@@ -364,7 +365,7 @@ await W.shot('8-renglones');
 // Barra de fórmula
 await W.go('A7'); await W.tap('#formula'); await W.page.$eval('#formula', (x) => { x.value = ''; });
 await W.page.keyboard.type('a'); await W.page.keyboard.down('Alt'); await W.page.keyboard.press('Enter'); await W.page.keyboard.up('Alt'); await W.page.keyboard.type('b');
-check('barra de fórmula: dos renglones a la vista', await W.page.$eval('#formula', (x) => x.rows === 2 && x.value === 'a\nb'));
+check('barra de fórmula: dos renglones a la vista', await W.page.$eval('#formula', (x) => x.offsetHeight > 45 && x.value === 'a\nb'));
 await W.page.keyboard.press('Enter'); await wait(500);
 check('barra de fórmula: Enter confirma', (await W.gfile()).cells.A7 === 'a\nb');
 // Texto de Google con salto

@@ -1135,7 +1135,7 @@ function sortBy(c, desc) {
 }
 
 function paintSelection() {
-  grid.querySelectorAll('.sel, .on, .on-r, .editing, .rng').forEach((el) => el.classList.remove('sel', 'on', 'on-r', 'editing', 'rng'));
+  grid.querySelectorAll('.sel, .on, .on-r, .editing, .rng').forEach((el) => el.classList.remove('sel', 'on', 'on-r', 'editing', 'rng', 'e-t', 'e-b', 'e-l', 'e-r'));
   const R = rect();
   const body = grid.tBodies[0];
   const head = grid.tHead?.rows[0];
@@ -1147,7 +1147,16 @@ function paintSelection() {
       const tr = rowEl(r);
       if (!tr) continue;
       tr.cells[0]?.classList.add('on-r');
-      for (let c = R.c1; c <= R.c2; c++) { const i = colIdx(c); if (i >= 0) tr.cells[i]?.classList.add('rng'); }
+      for (let c = R.c1; c <= R.c2; c++) {
+        const i = colIdx(c); const el = i >= 0 ? tr.cells[i] : null;
+        if (!el) continue;
+        el.classList.add('rng');
+        // Borde alrededor de todo lo elegido (v0.1.2), para que se vea claro qué está elegido
+        if (r === R.r1) el.classList.add('e-t');
+        if (r === R.r2 || r + el.rowSpan - 1 >= R.r2) el.classList.add('e-b');
+        if (c === R.c1) el.classList.add('e-l');
+        if (c === R.c2 || c + el.colSpan - 1 >= R.c2) el.classList.add('e-r');
+      }
     }
     for (let c = R.c1; c <= R.c2; c++) headCell(c)?.classList.add('on-r');
   }
@@ -1232,7 +1241,10 @@ function focusEnd(el) {
 function placeEditor() {
   const td = cellEl(sel.r, sel.c);
   if (!td) return;
-  const w = Math.max(td.offsetWidth, Math.min(180, wrap.clientWidth - 60));
+  // v0.1.2: del tamaño de la celda, sin tapar ninguna otra (todo el contenido se ve en la barra de fórmula, que crece)
+  // (Sin barra de fórmula a la vista, como antes: más ancho y crece con los renglones)
+  const w = formulaHidden() ? Math.max(td.offsetWidth, Math.min(180, wrap.clientWidth - 60)) : td.offsetWidth;
+  cellEd.classList.toggle('libre', formulaHidden());
   // Por la posición en pantalla (no offsetTop/offsetLeft): así también va bien en una celda inmovilizada (v0.0.15)
   const b = wrap.getBoundingClientRect(); const q = td.getBoundingClientRect();
   cellEd.style.left = `${q.left - b.left - wrap.clientLeft + wrap.scrollLeft}px`;
@@ -1259,6 +1271,7 @@ function startEdit(initial, where = 'cell') {
     placeEditor();
     focusEnd(cellEd);
   } else focusEnd(formula);
+  fitFormula();
 }
 function liveUpdate() {
   const td = cellEl(sel.r, sel.c);
@@ -1287,17 +1300,35 @@ function setEnterHint() {
   if (formula.getAttribute('enterkeyhint') !== h) formula.setAttribute('enterkeyhint', h);
 }
 // El cuadro de la celda crece con los renglones; la barra de fórmula muestra hasta 4 mientras se escribe en ella
+// v0.1.2: el cuadro de la celda ya no crece (no tapa otras celdas: se puede tocar la de al lado para la fórmula); mientras
+// se edita, la barra de fórmula muestra todo, ajustado al ancho y con renglones, hasta un tercio de la pantalla
 function fitCellEd() {
   if (cellEd.hidden) return;
   const h0 = +cellEd.dataset.h0 || 0;
   cellEd.style.height = `${h0}px`;
-  if (cellEd.scrollHeight > cellEd.clientHeight + 1) cellEd.style.height = `${Math.min(cellEd.scrollHeight + (cellEd.offsetHeight - cellEd.clientHeight), Math.max(h0, wrap.clientHeight - 8))}px`;
+  if (formulaHidden() && cellEd.scrollHeight > cellEd.clientHeight + 1) cellEd.style.height = `${Math.min(cellEd.scrollHeight + (cellEd.offsetHeight - cellEd.clientHeight), Math.max(h0, wrap.clientHeight - 8))}px`;
+  fitFormula();
 }
+let fxH = 0;
 function fitFormula() {
-  const n = document.activeElement === formula ? Math.min(4, formula.value.split('\n').length) : 1;
-  if (formula.rows !== n) formula.rows = n;
+  const exp = editing && !formulaHidden();
+  formula.classList.toggle('exp', exp);
+  if (!exp) {
+    if (formula.rows !== 1) formula.rows = 1;
+    if (formula.style.height) { formula.style.height = ''; formula.style.overflowY = ''; }
+    fxH = 0;
+    return;
+  }
+  formula.rows = 1; formula.style.height = 'auto';
+  const extra = formula.offsetHeight - formula.clientHeight;
+  const max = Math.max(64, Math.round(window.innerHeight * 0.33));
+  const want = formula.scrollHeight + extra;
+  const h = Math.min(want, max);
+  formula.style.height = `${h}px`;
+  formula.style.overflowY = want > max ? 'auto' : 'hidden';
+  if (h !== fxH) { const grew = h > fxH; fxH = h; if (grew && !cellEd.hidden) requestAnimationFrame(() => { if (editing && !cellEd.hidden) scrollToSel(); }); }
 }
-function hideEditor() { clearPoint(); acHide(); if (!cellEd.hidden) { cellEd.hidden = true; cellEd.value = ''; } }
+function hideEditor() { clearPoint(); acHide(); partOff(); if (!cellEd.hidden) { cellEd.hidden = true; cellEd.value = ''; } setTimeout(fitFormula, 0); }
 function commit() {
   if (!editing) return;
   editing = false;
@@ -4855,6 +4886,8 @@ $('btn-file-menu').addEventListener('click', () => {
     { label: 'Mis planillas', fn: showFiles },
     ...(ixShown() ? [{ label: 'Índice de planillas', fn: openIndice }] : []),
     '-',
+    { label: despejado ? 'Volver a ver las áreas de la pantalla' : 'Despejar «Visual» de pantalla', fn: () => setDespejado(!despejado) },
+    { label: 'Áreas de la pantalla…', fn: showAreas },
     { label: 'Configuración…', fn: showAjustes },
     ...(canOfferInstall() ? [{ label: 'Instalar como app…', fn: () => installApp({ openDialog, esc }) }] : []),
     ...(hasKeyboard() ? [{ label: 'Atajos de teclado (Ctrl+/)', fn: showKeys }] : []),
@@ -5551,20 +5584,20 @@ function showAjustes() {
     + `<label class="aj-row"><input type="checkbox" id="aj-hojas"${multiOn() ? ' checked' : ''}><span><b>Varias hojas</b><br>`
     + '<small>Pestañas abajo para tener varias hojas en esta planilla, como en Excel. Se elige en cada planilla: las demás no cambian. '
     + 'Desactivarla no borra ninguna hoja: se ve la primera, con un aviso.</small></span></label>'
-    + '<div class="aj-sec">Pantalla (en este dispositivo)</div>'
-    + `<label class="aj-row"><input type="checkbox" id="aj-tira"${prefOn(FILEBAR_KEY) ? ' checked' : ''}><span><b>Tira de planillas arriba</b><br>`
-    + '<small>Una pestaña por planilla, para pasar de una a otra con un toque.</small></span></label>'
-    + `<label class="aj-row"><input type="checkbox" id="aj-fmt"${prefOn(FB_KEY) ? ' checked' : ''}><span><b>Barra de formatos</b> (Grilla)<br>`
-    + '<small>Copiar formato, negrita, colores, alineación, bordes, moneda y más, a un toque.</small></span></label>'
+    + '<div class="aj-sec">Áreas de la pantalla (en este dispositivo)</div>'
+    + `<div id="aj-areas">${areaChecks()}</div>`
     + `<label class="aj-row"><input type="checkbox" id="aj-ix"${ixShown() ? ' checked' : ''}><span><b>Índice de planillas</b><br>`
     + '<small>Pestaña «Índice» al principio de la tira (y en ⋮): todas las planillas con su vínculo, fechas y columnas propias.</small></span></label>'
     + '<div class="aj-sec">Cálculos al pie de la Grilla (en este dispositivo)</div>'
-    + `<div id="aj-st">${stChecks()}</div>`);
+    + `<div id="aj-st">${stChecks()}</div>`
+    + '<div class="aj-sec">Fórmulas (en este dispositivo)</div>'
+    + `<label class="aj-row"><input type="checkbox" id="aj-parcial"${prefOn(PART_COPY_KEY) ? ' checked' : ''}><span><b>Copiar el cálculo parcial</b><br>`
+    + '<small>Al elegir una parte de una fórmula (por ejemplo SUMA(A1:A3)), el pie muestra su resultado y se copia como texto «SUMA(A1:A3) = 15».</small></span></label>');
+  areaWire($('aj-areas'));
+  $('aj-parcial').addEventListener('change', (e) => prefSet(PART_COPY_KEY, e.target.checked));
   stWire($('aj-st'));
   $('aj-ix').addEventListener('change', (e) => { prefSet(IX_SHOW_KEY, e.target.checked); if (!e.target.checked) closeIndice(); paintFileBar(true); });
   $('aj-hojas').addEventListener('change', (e) => setMulti(e.target.checked));
-  $('aj-tira').addEventListener('change', (e) => { prefSet(FILEBAR_KEY, e.target.checked); paintFileBar(true); });
-  $('aj-fmt').addEventListener('change', (e) => { prefSet(FB_KEY, e.target.checked); applyFmtBar(); });
 }
 
 // ======================================================================================================================
@@ -5695,10 +5728,12 @@ function statParts(o) {
 function statShow() {
   if (!statBar) return;
   statBar.hidden = !sheet || view !== 'tabla' || ixOpen;
+  if (part && view === 'tabla') statBar.hidden = false; // cálculo parcial (v0.2.0)
   if (!statBar.hidden) statPaint();
 }
 function statPaint() {
   if (!statBar || statBar.hidden || !sheet) return;
+  if (part) { stBtn.innerHTML = partHtml(); stBtn.title = part.ok ? `${part.t} = ${part.res}` : 'Lo elegido no es una expresión completa'; return; } // v0.2.0
   const parts = statParts(statOf());
   stBtn.innerHTML = parts.length
     ? parts.map(([t, v, dec, cls]) => `<span class="st-p${cls ? ` st-${cls}` : ''}">${esc(t)}: <b>${esc(v)}</b>${dec != null ? ` <span class="st-dec">${esc(dec)}</span>` : ''}</span>`).join('')
@@ -5724,6 +5759,142 @@ function statMenu() {
   stWire($('dialog-body'));
 }
 if (stBtn) stBtn.addEventListener('click', statMenu);
+
+
+// ======================================================================================================================
+// v0.2.0 (etapa 2 de las mejoras del 2026-12-08): cálculo parcial de lo elegido en la fórmula, áreas de la pantalla que
+// se esconden de a una y «Despejar "Visual" de pantalla". (La edición sin tapar celdas está en fitCellEd/fitFormula.)
+// ======================================================================================================================
+
+// ---------- Cálculo parcial de lo elegido en la fórmula (v0.2.0) ----------
+// Escribiendo una fórmula (en la barra o en la celda), al elegir una parte del texto que sea una expresión completa
+// (por ejemplo «SUMA(A1:A3)» dentro de «=SI(SUMA(A1:A3)>10;…)»), el pie muestra su resultado, como F9 en Excel pero sin
+// cambiar la fórmula. Además (opción, viene activada) se copia al portapapeles como texto «expresión = resultado», para
+// pegarlo en cualquier lado. Un rango solo muestra sus valores entre llaves. Lo que no es una expresión completa, no.
+const PART_COPY_KEY = 'planillas-parcial-copiar'; // '0' = no copiar (de cada dispositivo)
+let part = null; // { t, res, ok, copied }
+let partT = 0; let partLast = ''; let partRaf = 0;
+function partOff() {
+  clearTimeout(partT);
+  if (!part) return;
+  part = null;
+  if (statBar) statBar.classList.remove('part');
+  statShow();
+}
+const partSoon = () => { if (!partRaf) partRaf = requestAnimationFrame(() => { partRaf = 0; partCheck(); }); };
+function partText(v, raw) {
+  if (v && v.rng) return `{${v.vals.map((x) => (x instanceof FErr ? x.code : displayValue(x, null))).join('; ')}${v.n > v.vals.length ? '; …' : ''}}`;
+  if (v instanceof FErr) return v.code;
+  return displayValue(v, autoNf(raw, dLook));
+}
+function partCheck() {
+  const el = document.activeElement;
+  if (!sheet || !editing || (el !== formula && el !== cellEd) || !isFormula(el.value)) { partOff(); return; }
+  const a = el.selectionStart; const z = el.selectionEnd;
+  if (a == null || z == null || z <= a) { partOff(); return; }
+  const sel0 = el.value.slice(a, z);
+  let t = sel0.trim();
+  if (t.startsWith('=')) t = t.slice(1).trim();
+  if (!t) { partOff(); return; }
+  const raw = `=${t}`;
+  let v; let ok = true;
+  try { v = calcNow().evalText(raw); } catch { v = new FErr('#¡ERROR!', 'mal escrita'); }
+  if (v instanceof FErr && v.code === '#¡ERROR!') ok = false; // mal escrita (incompleta): #¡ERROR! es solo eso
+  const res = ok ? partText(v, raw) : '';
+  const same = part && part.t === sel0 && part.res === res;
+  part = { t: sel0.trim(), res, ok, err: v instanceof FErr, copied: same ? part.copied : false };
+  if (statBar) { statBar.classList.add('part'); statBar.hidden = false; }
+  statPaint();
+  // Copiar (si está activado): cuando la selección queda quieta un momento, una vez por cada selección distinta
+  clearTimeout(partT);
+  if (ok && !part.err && prefOn(PART_COPY_KEY)) {
+    const txt = `${part.t} = ${res}`;
+    if (txt === partLast) { part.copied = true; statPaint(); return; }
+    partT = setTimeout(async () => {
+      if (!part || `${part.t} = ${part.res}` !== txt) return;
+      const done = await clipboardWrite(txt, { quiet: true });
+      if (done) { partLast = txt; if (part && `${part.t} = ${part.res}` === txt) { part.copied = true; statPaint(); } }
+    }, 450);
+  }
+}
+for (const el of [formula, cellEd]) {
+  for (const ev of ['select', 'keyup', 'mouseup', 'touchend']) el.addEventListener(ev, partSoon);
+  el.addEventListener('input', partSoon);
+}
+document.addEventListener('selectionchange', () => { if (editing) partSoon(); });
+function partHtml() {
+  if (!part.ok) return '<span class="st-p st-part">Selección: <i>no es una expresión completa</i></span>';
+  return `<span class="st-p st-part">${esc(part.t)} = <b>${esc(part.res)}</b>${part.copied ? ' <span class="st-copiado">copiado ✓</span>' : ''}</span>`;
+}
+
+// ---------- Áreas de la pantalla y «Despejar "Visual" de pantalla» (v0.2.0) ----------
+// Cada área accesoria se puede esconder por separado (⋮ → Áreas de la pantalla…, o ⋮ → Configuración…; de cada
+// dispositivo). El botón de arriba (⤢) esconde todas de una vez (también la barra de arriba) y deja un botón chico para
+// volver; al volver, cada área queda como estaba (escondida o no). Mantenerlo apretado = elegir las áreas.
+// La tira de planillas y la barra de formatos usan sus opciones de siempre (planillas-tira, planillas-barra-formato).
+const AREAS_KEY = 'planillas-areas'; // { vistas: 0, formula: 0, … } = escondidas (de cada dispositivo)
+const AREAS = [
+  { k: 'tira', n: 'Tira de planillas', d: 'arriba: una pestaña por planilla, con ◀ ▶', pref: FILEBAR_KEY },
+  { k: 'vistas', n: 'Vistas y zoom', d: 'Reporte · Ficha · Grilla, candado y zoom' },
+  { k: 'formula', n: 'Barra de fórmula', d: 'celda y contenido; al editar muestra todo' },
+  { k: 'formatos', n: 'Barra de formatos', d: 'Grilla: negrita, colores, alineación…', pref: FB_KEY },
+  { k: 'hojas', n: 'Pestañas de hojas', d: 'abajo, con ◀ ▶ (con Varias hojas)' },
+  { k: 'pie', n: 'Cálculos al pie', d: 'Suma, Recuento, Promedio, Largo…' },
+  { k: 'botones', n: 'Botones de abajo', d: 'Copiar, Cortar, Pegar, Borrar, Más… (y los de la Ficha)' },
+];
+function areasGet() { try { const o = JSON.parse(localStorage.getItem(AREAS_KEY)); return o && typeof o === 'object' ? o : {}; } catch { return {}; } }
+const areaOn = (k) => { const A = AREAS.find((x) => x.k === k); return A && A.pref ? prefOn(A.pref) : areasGet()[k] !== 0; };
+let despejado = false;
+const formulaHidden = () => despejado || !areaOn('formula');
+function areaSet(k, on) {
+  const A = AREAS.find((x) => x.k === k);
+  if (!A) return;
+  if (A.pref) prefSet(A.pref, on);
+  else { const o = areasGet(); if (on) delete o[k]; else o[k] = 0; try { localStorage.setItem(AREAS_KEY, JSON.stringify(o)); } catch { /* nada */ } }
+  applyAreas();
+}
+function applyAreas() {
+  const b = document.body;
+  for (const A of AREAS) if (!A.pref) b.classList.toggle(`oc-${A.k}`, !areaOn(A.k));
+  b.classList.toggle('despejado', despejado);
+  const btn = $('btn-despejar');
+  if (btn) { btn.setAttribute('aria-pressed', despejado ? 'true' : 'false'); }
+  const back = $('despejar-off');
+  if (back) back.hidden = !despejado;
+  paintFileBar(); applyFmtBar();
+  if (editing) fitFormula();
+  if (view === 'tabla' && sheet) { placeFill(); if (editing && !cellEd.hidden) placeEditor(); }
+}
+function setDespejado(on) {
+  despejado = !!on;
+  applyAreas();
+  snack(despejado ? 'Pantalla despejada: tocá ⤡ (arriba a la derecha) para volver a ver las áreas' : 'Áreas visibles otra vez');
+}
+const areaChecks = () => AREAS.map((A) => `<label class="aj-row"><input type="checkbox" data-area="${A.k}"${areaOn(A.k) ? ' checked' : ''}><span><b>${esc(A.n)}</b><br><small>${esc(A.d)}</small></span></label>`).join('');
+function areaWire(box) {
+  box.querySelectorAll('[data-area]').forEach((x) => x.addEventListener('change', () => areaSet(x.dataset.area, x.checked)));
+}
+function showAreas() {
+  openDialog('Áreas de la pantalla', '<p class="st-nota">Destildá las que no quieras ver (en este dispositivo). El botón ⤢ de arriba esconde todas de una vez.</p>'
+    + `${areaChecks()}<div class="aj-acc"><button class="text-btn" type="button" id="ar-todas">Mostrar todas</button><button class="text-btn" type="button" id="ar-desp">${despejado ? 'Volver a ver las áreas' : 'Despejar «Visual» de pantalla'}</button></div>`);
+  areaWire($('dialog-body'));
+  $('ar-todas').addEventListener('click', () => { for (const A of AREAS) areaSet(A.k, true); closeDialog(); showAreas(); });
+  $('ar-desp').addEventListener('click', () => { closeDialog(); setDespejado(!despejado); });
+}
+{
+  const btn = $('btn-despejar');
+  if (btn) {
+    btn.addEventListener('click', () => setDespejado(!despejado));
+    btn.addEventListener('contextmenu', (e) => { e.preventDefault(); showAreas(); });
+  }
+  const back = $('despejar-off');
+  if (back) {
+    back.addEventListener('pointerdown', (e) => e.preventDefault()); // no le saca el foco a la celda que se escribe
+    back.addEventListener('click', () => setDespejado(false));
+    back.addEventListener('contextmenu', (e) => { e.preventDefault(); showAreas(); });
+  }
+  applyAreas();
+}
 
 // ---------- Ordenar pestañas arrastrando (v0.0.35) ----------
 // Para la tira de planillas (arriba) y las pestañas de hojas (abajo). Con el mouse: apretar y arrastrar. Con el dedo:

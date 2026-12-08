@@ -194,7 +194,7 @@ check('tocar la otra pestaña la abre', tabs[0].endsWith('*') && await page.$eva
 // Varias hojas en esta (la primera), no en Gastos
 await page.tap('#btn-file-menu'); await wait(200); await menuItem('Configuración'); await wait(200);
 await shot('7-config');
-check('Configuración: por planilla y del dispositivo', await page.$eval('#dialog-body', (x) => /Esta planilla/.test(x.textContent) && !!x.querySelector('#aj-tira') && !!x.querySelector('#aj-fmt')));
+check('Configuración: por planilla y del dispositivo', await page.$eval('#dialog-body', (x) => /Esta planilla/.test(x.textContent) && !!x.querySelector('[data-area="tira"]') && !!x.querySelector('[data-area="formatos"]')));
 await page.$eval('#aj-hojas', (x) => x.click()); await wait(200);
 await page.evaluate(() => document.getElementById('scrim').click()); await wait(150);
 check('Varias hojas activado en esta planilla (pestañas abajo)', await page.$eval('#hojabar', (x) => !x.hidden && !!x.querySelector('.hj-add')));
@@ -212,13 +212,13 @@ tabs = await page.$$eval('#filebar .fl[data-id]', (b) => b.map((x) => x.textCont
 check('renombrar se ve en la tira', tabs.includes('Ventas'), tabs.join(' | '));
 // Esconder la barra de formatos y la tira
 await page.tap('#btn-file-menu'); await wait(200); await menuItem('Configuración'); await wait(200);
-await page.$eval('#aj-fmt', (x) => x.click()); await page.$eval('#aj-tira', (x) => x.click()); await wait(150);
+await page.$eval('[data-area="formatos"]', (x) => x.click()); await page.$eval('[data-area="tira"]', (x) => x.click()); await wait(150);
 await page.evaluate(() => document.getElementById('scrim').click()); await wait(150);
 check('sin barra de formatos ni tira', await page.$eval('#fmtbar', (x) => x.hidden) && await page.$eval('#filebar', (x) => x.hidden));
 await page.reload({ waitUntil: 'networkidle0' }); await wait(400);
 check('al recargar siguen escondidas', await page.$eval('#fmtbar', (x) => x.hidden) && await page.$eval('#filebar', (x) => x.hidden));
 await page.tap('#btn-file-menu'); await wait(200); await menuItem('Configuración'); await wait(200);
-await page.$eval('#aj-fmt', (x) => x.click()); await page.$eval('#aj-tira', (x) => x.click()); await wait(150);
+await page.$eval('[data-area="formatos"]', (x) => x.click()); await page.$eval('[data-area="tira"]', (x) => x.click()); await wait(150);
 await page.evaluate(() => document.getElementById('scrim').click()); await wait(150);
 
 // 7) PC: Tab del asistente y Ctrl+Mayús+V
