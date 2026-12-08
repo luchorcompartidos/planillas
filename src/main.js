@@ -469,6 +469,7 @@ function shift(axis, at, delta) {
 // corre todo, hasta lo que la app no ve; el paso guarda las operaciones para hacer las contrarias al deshacer). Google
 // recibe operaciones de a una fila o columna (v0.1.1: «n» seguidas).
 function structOp(text, axis, at, delta) {
+  extra = []; // los rangos sumados con Ctrl ya no quedarían en su lugar (v0.2.2)
   const gid = sheet && sheet.g && gs ? sheet.id : null;
   const n = Math.abs(delta) || 1; const d = delta < 0 ? -1 : 1;
   if (gid) gs.holdOn(gid);
@@ -989,6 +990,19 @@ const rect = () => expandRect({ r1: Math.min(sel.r, far.r), r2: Math.max(sel.r, 
 const isRange = () => sel.r !== far.r || sel.c !== far.c;
 const rectName = (R = rect()) => (R.r1 === R.r2 && R.c1 === R.c2 ? ref(R.r1, R.c1) : `${ref(R.r1, R.c1)}:${ref(R.r2, R.c2)}`);
 const inRect = (r, c, R = rect()) => r >= R.r1 && r <= R.r2 && c >= R.c1 && c <= R.c2;
+// Varios rangos a la vez (v0.2.2, Ctrl + clic / Ctrl + arrastrar en la PC, como Excel): «extra» guarda los rangos
+// elegidos antes; el que se está eligiendo sigue siendo sel/far (rect()). Lo que no sabe de varios rangos (copiar,
+// pegar, insertar…) usa solo el último, como antes; el pie, el formato (eachInRect) y Borrar usan todos.
+let extra = []; let extraKey = '';
+const hkNow = () => hkey() || '';
+function extraOk() { if (extra.length && extraKey !== hkNow()) extra = []; return extra; }
+const rects = () => [...extraOk(), rect()];
+const multiSel = () => extraOk().length > 0;
+function addExtra() {
+  const R = rect();
+  if (extraKey !== hkNow()) { extra = []; extraKey = hkNow(); }
+  if (!extra.some((X) => sameRect(X, R))) extra.push(R);
+}
 
 // ---------- Celdas combinadas (paso 9 / 3c-2, v0.0.25) ----------
 // sheet.merges = ['A1:C1', 'B3:B5']: cada rango se ve como una sola celda (la de arriba a la izquierda, con su valor y su
@@ -1156,10 +1170,11 @@ function paintSelection() {
   const R = rect();
   const body = grid.tBodies[0];
   const head = grid.tHead?.rows[0];
-  if (isRange() && body) {
+  const all = (isRange() || multiSel()) && body ? rects() : [];
+  for (const R of all) {
     // Solo las filas dibujadas (v0.0.29: con muchas filas no están todas)
     const rows = vRowEls ? [...vRowEls.keys()].filter((r) => r >= R.r1 && r <= R.r2) : null;
-    for (let i = rows ? 0 : R.r1; rows ? i < rows.length : i <= R.r2; i++) {
+    for (let i = rows ? 0 : R.r1; rows ? i < rows.length : i <= Math.min(R.r2, sheet.rows - 1); i++) {
       const r = rows ? rows[i] : i;
       const tr = rowEl(r);
       if (!tr) continue;
@@ -1181,38 +1196,54 @@ function paintSelection() {
   if (td) { td.classList.add('sel'); td.classList.toggle('editing', editing); }
   headCell(sel.c)?.classList.add('on');
   rowEl(sel.r)?.cells[0]?.classList.add('on');
-  if (document.activeElement !== nameBox) nameBox.value = isRange() ? rectName(R) : ref(sel.r, sel.c);
+  if (document.activeElement !== nameBox) nameBox.value = multiSel() ? multiName() : isRange() ? rectName(R) : ref(sel.r, sel.c);
   if (!editing) formula.value = getCell(sel.r, sel.c);
   placeFill();
   paintFmtBar(); // cómo está la celda activa (v0.0.34)
   statSoon(); // cálculos al pie (v0.0.35)
 }
 
-// Lleva una celda (por defecto la activa) a la vista, sin que la tapen los encabezados fijos
-function scrollToSel(t = sel) {
-  let td = cellEl(t.r, t.c);
-  // Fila (v0.0.29) o columna (v0.0.30) sin dibujar
-  if (!td && t.r < sheet.rows && t.c < sheet.cols && ((vw && !vDrawn(t.r)) || (cw && !cDrawn(t.c)))) { vBring(t.r, t.c); td = cellEl(t.r, t.c); }
-  if (!td) return;
+// Varios rangos (v0.2.2): «A1:B3; D5» en el cuadro de la celda (si es muy largo, el último y cuántos más)
+function multiName() {
+  const t = rects().map((X) => rectName(X)).join('; ');
+  return t.length <= 40 ? t : `${rectName()} (+${extra.length})`;
+}
+// Lleva una celda (por defecto la activa) a la vista, sin que la tapen los encabezados fijos.
+// v0.2.2: v / h = desplazar en vertical / en horizontal. Al agrandar lo elegido con Mayús solo se desplaza en el sentido
+// que cambió (con una columna entera elegida, Mayús+← ya no lleva la pantalla a la última fila).
+function scrollToSel(t = sel, { v = true, h = true } = {}) {
+  if (!v && !h) return;
+  if (!(t.r < sheet.rows && t.c < sheet.cols)) return;
+  // Fila (v0.0.29) o columna (v0.0.30) sin dibujar (solo en el sentido que se desplaza)
+  const needR = v && vw && !vDrawn(t.r); const needC = h && cw && !cDrawn(t.c);
+  if (needR || needC) vBring(needR ? t.r : null, needC ? t.c : null);
   // Lo inmovilizado (v0.0.15) siempre se ve: no hace falta desplazar en ese sentido, y tapa lo de abajo/derecha
   const F = frzOf(); const fz = frozenSize(F);
   const headH = grid.tHead.offsetHeight + fz.h;
   const numW = grid.tHead.rows[0].cells[0].offsetWidth + fz.w;
-  const tr = td.parentElement;
-  const top = tr.offsetTop; const left = cX(t.c); // tr y el encabezado no se corren con lo fijo
-  if (t.r >= F.r) {
-    if (top - headH < wrap.scrollTop) wrap.scrollTop = top - headH;
-    else if (top + tr.offsetHeight > wrap.scrollTop + wrap.clientHeight) wrap.scrollTop = top + tr.offsetHeight - wrap.clientHeight;
+  if (v && t.r >= F.r) {
+    const tr = rowEl(t.r);
+    if (tr) {
+      const top = tr.offsetTop; // tr no se corre con lo fijo
+      if (top - headH < wrap.scrollTop) wrap.scrollTop = top - headH;
+      else if (top + tr.offsetHeight > wrap.scrollTop + wrap.clientHeight) wrap.scrollTop = top + tr.offsetHeight - wrap.clientHeight;
+    }
   }
-  if (t.c >= F.c) {
-    if (left - numW < wrap.scrollLeft) wrap.scrollLeft = left - numW;
-    else if (left + td.offsetWidth > wrap.scrollLeft + wrap.clientWidth) wrap.scrollLeft = left + td.offsetWidth - wrap.clientWidth;
+  if (h && t.c >= F.c) {
+    const el = cellEl(t.r, t.c) || headCell(t.c);
+    if (el) {
+      const left = cX(t.c); const w = el.offsetWidth; // el encabezado no se corre con lo fijo
+      if (left - numW < wrap.scrollLeft) wrap.scrollLeft = left - numW;
+      else if (left + w > wrap.scrollLeft + wrap.clientWidth) wrap.scrollLeft = left + w - wrap.clientWidth;
+    }
   }
 }
 
 // extend: mueve solo la otra punta del rango (Mayús + flechas, arrastrar); si no, una sola celda.
-function select(r, c, { scroll = true, extend = false } = {}) {
+// add (v0.2.2, Ctrl + clic): lo elegido hasta ahora queda (en «extra») y se empieza otro rango en (r, c).
+function select(r, c, { scroll = true, extend = false, add = false, keep = false } = {}) {
   if (editing) commit();
+  const was = { r: far.r, c: far.c };
   r = Math.max(0, r); c = Math.max(0, c);
   // Celda tapada por una combinada (v0.0.25): se va a la combinada; con un paso desde la combinada misma (flechas,
   // Enter, Tab), se la saltea en ese sentido
@@ -1232,18 +1263,20 @@ function select(r, c, { scroll = true, extend = false } = {}) {
   if (r >= sheet.rows) { sheet.rows = r + 1; grow = true; }
   if (c >= sheet.cols) { sheet.cols = c + 1; grow = true; }
   if (grow) { save(); render(); }
+  if (add) addExtra(); else if (!extend && !keep) extra = []; // keep: volver a dibujar sin perder los rangos sumados
   if (extend) far = { r, c }; else { sel = { r, c }; far = { r, c }; }
   paintSelection();
-  if (scroll) scrollToSel(extend ? far : sel);
+  if (scroll) scrollToSel(extend ? far : sel, extend ? { v: r !== was.r, h: c !== was.c } : undefined);
 }
 // Rango completo (activa arriba a la izquierda), por ejemplo una columna o una fila entera
-function selectRect(r1, c1, r2, c2) {
+function selectRect(r1, c1, r2, c2, { add = false } = {}) {
   if (editing) commit();
+  if (add) addExtra(); else extra = [];
   sel = { r: r1, c: c1 }; far = { r: Math.min(r2, sheet.rows - 1), c: Math.min(c2, sheet.cols - 1) };
   paintSelection();
 }
-const selectCol = (c) => selectRect(0, c, sheet.rows - 1, c);
-const selectRow = (r) => selectRect(r, 0, r, sheet.cols - 1);
+const selectCol = (c, o) => selectRect(0, c, sheet.rows - 1, c, o);
+const selectRow = (r, o) => selectRect(r, 0, r, sheet.cols - 1, o);
 const selectAll = () => selectRect(0, 0, sheet.rows - 1, sheet.cols - 1);
 
 // ---------- Edición en la grilla ----------
@@ -1382,6 +1415,8 @@ grid.addEventListener('click', (e) => {
     const r = +td.dataset.r; const c = +td.dataset.c;
     if (brush && !e.shiftKey) { select(r, c, { scroll: false }); brushApply(); return; } // Copiar formato (v0.0.34)
     if (e.shiftKey) { select(r, c, { scroll: false, extend: true }); return; }
+    // Ctrl + clic (v0.2.2): lo elegido queda y se suma esta celda (Ctrl + Mayús + clic agranda el último rango)
+    if ((e.ctrlKey || e.metaKey) && !(editing && isFormula(formula.value))) { select(r, c, { scroll: false, add: true }); wrap.focus({ preventScroll: true }); return; }
     const same = r === sel.r && c === sel.c && !editing && !isRange();
     select(r, c, { scroll: false });
     if (same) startEdit(); // segundo toque en la misma celda: escribir en la celda
@@ -1391,9 +1426,9 @@ grid.addEventListener('click', (e) => {
   const th = e.target.closest('th');
   if (!th) return;
   // Tocar el encabezado elige la columna o la fila entera; la esquina, toda la planilla
+  const add = (e.ctrlKey || e.metaKey) ? { add: true } : undefined; // Ctrl + clic: se suma la columna o la fila (v0.2.2)
   if (th.classList.contains('corner')) selectAll();
-  else if (th.dataset.c != null) selectCol(+th.dataset.c);
-  else if (th.dataset.r != null) selectRow(+th.dataset.r);
+  else if (th.dataset.c != null) { if (e.shiftKey && !add && far.r >= sheet.rows - 1 && sel.r === 0) { far = { r: far.r, c: +th.dataset.c }; paintSelection(); } else selectCol(+th.dataset.c, add); } else if (th.dataset.r != null) { if (e.shiftKey && !add && far.c >= sheet.cols - 1 && sel.c === 0) { far = { r: +th.dataset.r, c: far.c }; paintSelection(); } else selectRow(+th.dataset.r, add); }
   if (!isTouch) wrap.focus({ preventScroll: true });
 });
 // Escribiendo en una celda inmovilizada, el cuadro la sigue al desplazar (v0.0.15)
@@ -1547,14 +1582,47 @@ wrap.addEventListener('keydown', (e) => {
     e.preventDefault();
     const [dr, dc] = moves[e.key];
     if (e.shiftKey) select(far.r + dr, far.c + dc, { extend: true }); else select(sel.r + dr, sel.c + dc);
-  } else if (e.key === 'Tab') { e.preventDefault(); select(sel.r, sel.c + (e.shiftKey ? -1 : 1)); } else if (e.key === 'Enter' || e.key === 'F2') { e.preventDefault(); startEdit(); } else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); clearCell(); } else if (e.key === 'ContextMenu') { e.preventDefault(); openCellMenu('celda'); } else if (e.key === 'Escape' && isRange()) { e.preventDefault(); select(sel.r, sel.c, { scroll: false }); } else if (e.key.length === 1) { e.preventDefault(); startEdit(e.key); }
+  } else if (e.key === 'Tab') { e.preventDefault(); select(sel.r, sel.c + (e.shiftKey ? -1 : 1)); } else if (e.key === 'Enter' || e.key === 'F2') { e.preventDefault(); startEdit(); } else if (e.key === 'Delete') { e.preventDefault(); askSupr(); } else if (e.key === 'Backspace') { e.preventDefault(); clearCell(); } else if (e.key === 'ContextMenu') { e.preventDefault(); openCellMenu('celda'); } else if (e.key === 'Escape' && (isRange() || multiSel())) { e.preventDefault(); select(sel.r, sel.c, { scroll: false }); } else if (e.key.length === 1) { e.preventDefault(); startEdit(e.key); }
 });
 
+// Supr en la PC (v0.2.2): pregunta si Eliminar (sacar las filas o columnas de la hoja) o Borrar (vaciar el contenido).
+// Con filas enteras elegidas ofrece eliminar esas filas; con columnas enteras, esas columnas; con celdas, las dos cosas.
+// Enter = Borrar (lo de siempre). Retroceso borra sin preguntar.
+function askSupr() {
+  if (editing) cancel();
+  if (isRO()) { roNotice(); return; }
+  if (dialogDone) closeDialog();
+  const R = rect(); const many = multiSel();
+  const allC = R.c1 === 0 && R.c2 >= sheet.cols - 1; const allR = R.r1 === 0 && R.r2 >= sheet.rows - 1;
+  const nR = R.r2 - R.r1 + 1; const nC = R.c2 - R.c1 + 1;
+  const rowsTxt = nR > 1 ? `las filas ${R.r1 + 1} a ${R.r2 + 1}` : `la fila ${R.r1 + 1}`;
+  const colsTxt = nC > 1 ? `las columnas ${colName(R.c1)} a ${colName(R.c2)}` : `la columna ${colName(R.c1)}`;
+  const btns = [{ label: 'Cancelar', value: null }];
+  // Con varios rangos (Ctrl + clic) solo se ofrece Borrar: eliminar filas o columnas salteadas se hace de a una
+  if (!many && !(allR && allC)) {
+    if (!allR || allC) btns.push({ label: `Eliminar ${rowsTxt}`, value: 'filas', danger: true });
+    if (!allC || allR) btns.push({ label: `Eliminar ${colsTxt}`, value: 'cols', danger: true });
+  }
+  btns.push({ label: 'Borrar el contenido', value: 'borrar' });
+  const what = many ? multiName() : allR && !allC ? colsTxt : allC && !allR ? rowsTxt : rectName(R);
+  return new Promise((resolve) => {
+    openDialog(`Supr: ${what}`, `<p><b>Eliminar</b> saca ${allC && !allR ? 'las filas' : allR && !allC ? 'las columnas' : 'las filas o las columnas'} de la hoja (lo demás se corre).<br><b>Borrar</b> vacía el contenido (el formato queda).</p>`, btns);
+    dialogDone = (v) => {
+      resolve(v);
+      if (v === 'filas') deleteRows(R.r1, nR);
+      else if (v === 'cols') deleteCols(R.c1, nC);
+      else if (v === 'borrar') clearCell();
+      if (v && view === 'tabla') wrap.focus({ preventScroll: true });
+    };
+    const b = [...$('dialog-actions').querySelectorAll('button')].pop();
+    if (b) { b.classList.add('def'); b.focus(); }
+  });
+}
 // Borrar el contenido de la celda o del rango (el formato queda, como Supr en Excel)
 function clearCell() {
   if (editing) cancel();
   if (isRO()) { roNotice(); return; }
-  if (!isRange()) {
+  if (!isRange() && !multiSel()) {
     histRecord();
     setCell(sel.r, sel.c, '');
     histRecord(`Borrado ${ref(sel.r, sel.c)}`);
@@ -1563,9 +1631,9 @@ function clearCell() {
     paintSelection();
     return;
   }
-  const R = rect(); const keep = { sel, far };
-  withUndo(`Borrado ${rectName(R)}`, () => {
-    for (const k of Object.keys(sheet.cells)) { const p = parseRef(k); if (p && inRect(p.r, p.c, R)) delete sheet.cells[k]; }
+  const all = rects(); const keep = { sel, far };
+  withUndo(`Borrado ${all.length > 1 ? multiName() : rectName(all[0])}`, () => {
+    for (const k of Object.keys(sheet.cells)) { const p = parseRef(k); if (p && all.some((R) => inRect(p.r, p.c, R))) delete sheet.cells[k]; }
   });
   sel = keep.sel; far = keep.far; paintSelection();
 }
@@ -1849,7 +1917,7 @@ function dragScroll() {
 function dragActivate() {
   drag.active = true;
   if (editing) commit();
-  select(drag.r, drag.c, { scroll: false });
+  select(drag.r, drag.c, { scroll: false, add: !!drag.add }); // Ctrl + arrastrar: se suma un rango (v0.2.2)
   dragTo(drag.x, drag.y);
   drag.raf = requestAnimationFrame(dragScroll);
 }
@@ -1926,7 +1994,7 @@ grid.addEventListener('pointerdown', (e) => {
     return;
   }
   dragEnd();
-  drag = { r: +td.dataset.r, c: +td.dataset.c, x: e.clientX, y: e.clientY, active: false, mouse: true };
+  drag = { r: +td.dataset.r, c: +td.dataset.c, x: e.clientX, y: e.clientY, active: false, mouse: true, add: !!(e.ctrlKey || e.metaKey) };
 });
 window.addEventListener('pointermove', (e) => {
   if (pt && pt.mouse) {
@@ -2017,7 +2085,7 @@ async function copySel(cut, ev) {
   const what = `${n === 1 ? ref(R.r1, R.c1) : `${rectName(R)} (${n} celdas)`}`;
   let ok = true;
   if (ev) ev.clipboardData.setData('text/plain', clip.text); else ok = await clipboardWrite(clip.text);
-  snack(`${cut ? 'Cortado' : 'Copiado'} ${what}${ok ? '' : ' (solo dentro de la app)'}. Elegí dónde y tocá Pegar${cut ? '' : ' (mantenelo apretado: pegado especial)'}.`);
+  snack(`${cut ? 'Cortado' : 'Copiado'} ${what}${multiSel() ? ' (con varios rangos elegidos, solo el último)' : ''}${ok ? '' : ' (solo dentro de la app)'}. Elegí dónde y tocá Pegar${cut ? '' : ' (mantenelo apretado: pegado especial)'}.`);
 }
 // ---------- Pegado especial (v0.0.34) ----------
 // Desde lo copiado en la app: solo valores, valores y formato, solo fórmulas, solo formato, todo menos bordes, anchos de
@@ -2086,7 +2154,8 @@ async function pasteSel(textFromEvent, mode = 'all') {
     return;
   }
   // Pegar vínculo: «=A1» (o «=Hoja1!A1» desde otra hoja) a cada celda de lo copiado
-  const linkPre = mode === 'vinculo' && src.src.hk !== hkey() ? `${quoteSheet(src.src.hoja, 'es')}!` : '';
+  // v0.2.2: quoteSheet ya trae el «!» (antes quedaba «=Hoja1!!A1», con error)
+  const linkPre = mode === 'vinculo' && src.src.hk !== hkey() ? quoteSheet(src.src.hoja, 'es') : '';
   const withVal = mode !== 'formato';
   const withFmt = ['all', 'valfmt', 'formato', 'sinbordes', 'transponer', 'vacias'].includes(mode) && !!sty;
   // Mover dentro de la misma planilla (v0.0.23): las fórmulas que apuntan a lo movido lo siguen (como Excel)
@@ -2303,9 +2372,18 @@ function alIcon(kind) {
   return svg(L(3, 5, 17) + '<path d="M3 10h11a3 3 0 0 1 0 6h-3"/><path d="M12.5 14l-2 2 2 2"/>' + L(3, 15, 7)); // ajustar texto
 }
 // Celdas del rango elegido (las filas/columnas enteras, hasta el tamaño de la grilla)
+// v0.2.2: con varios rangos (Ctrl + clic), las celdas de todos (cada una una vez)
 function eachInRect(fn) {
-  const R = rect();
-  for (let r = R.r1; r <= Math.min(R.r2, sheet.rows - 1); r++) for (let c = R.c1; c <= Math.min(R.c2, sheet.cols - 1); c++) fn(ref(r, c));
+  const all = rects(); const seen = all.length > 1 ? new Set() : null;
+  for (const R of all) {
+    for (let r = R.r1; r <= Math.min(R.r2, sheet.rows - 1); r++) {
+      for (let c = R.c1; c <= Math.min(R.c2, sheet.cols - 1); c++) {
+        const k = ref(r, c);
+        if (seen) { if (seen.has(k)) continue; seen.add(k); }
+        fn(k);
+      }
+    }
+  }
 }
 function setStyleKey(k, key, val) {
   const st = { ...(sheet.styles[k] || {}) };
@@ -3072,6 +3150,7 @@ function applyView() {
   statShow(); // v0.0.35
   if (!t) brushStop(false);
   paintZoom();
+  paintDocks(); // v0.2.2
   document.querySelectorAll('#viewbar .vb').forEach((b) => {
     const on = b.dataset.v === view;
     b.classList.toggle('on', on);
@@ -4249,7 +4328,7 @@ function refresh() {
   setTitle();
   if (view === 'ficha') { rec = Math.max(nivelesOf(), Math.min(rec, lastUsed().mr)); renderFicha(); }
   else if (view === 'reporte') renderReport();
-  else { render(); select(Math.min(sel.r, sheet.rows - 1), Math.min(sel.c, sheet.cols - 1), { scroll: false }); }
+  else { render(); select(Math.min(sel.r, sheet.rows - 1), Math.min(sel.c, sheet.cols - 1), { scroll: false, keep: true }); }
 }
 
 // ---------- Archivos ----------
@@ -4389,20 +4468,54 @@ const hojaBar = $('hojabar');
 function paintHojas(scroll = false) {
   if (!hojaBar) return;
   const list = sheet ? hojasOf(sheet) : [];
-  if (!sheet || (!multiOn() && list.length < 2)) { hojaBar.hidden = true; hojaBar.innerHTML = ''; return; }
+  if (!sheet || (!multiOn() && list.length < 2)) { hojaBar.hidden = true; hojaBar.innerHTML = ''; paintDocks(); return; }
   hojaBar.hidden = false;
   if (!multiOn()) {
     hojaBar.className = 'hojabar aviso';
     hojaBar.innerHTML = `<span>Este archivo tiene ${list.length} hojas: se ve la primera («${esc(list[0].n)}»).</span>`
       + '<button class="text-btn" type="button" data-act="on">Ver todas</button>';
+    arXAdd('hojas'); // v0.2.2
     return;
   }
   hojaBar.className = 'hojabar';
   const hi = list.findIndex((h) => h.id === sheet.ha);
   hojaBar.innerHTML = navBtns(hi <= 0, hi < 0 || hi >= list.length - 1, 'Hoja anterior', 'Hoja siguiente', 'hj-nav')
-    + `<div class="hj-tabs" role="tablist" aria-label="Hojas">${list.map((h) => `<button class="hj${h.id === sheet.ha ? ' on' : ''}" type="button" role="tab" aria-selected="${h.id === sheet.ha}" data-h="${esc(h.id)}">${esc(h.n)}</button>`).join('')}</div>`
+    + `<div class="hj-tabs" role="tablist" aria-label="Hojas">${list.map((h) => { const tc = tcOf(h.id); return `<button class="hj${h.id === sheet.ha ? ' on' : ''}${tc ? ' tc' : ''}" type="button" role="tab" aria-selected="${h.id === sheet.ha}" data-h="${esc(h.id)}"${tc ? ` style="--tc:${tc};--tc-t:${tcText(tc)}"` : ''}>${esc(h.n)}</button>`; }).join('')}</div>`
     + (isRO() ? '' : '<button class="hj-add" type="button" data-act="add" aria-label="Agregar una hoja" title="Agregar una hoja">+</button>');
+  arXAdd('hojas'); paintDocks(); // v0.2.2
   if (scroll) { const on = hojaBar.querySelector('.hj.on'); if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+}
+// Color de la pestaña de una hoja (v0.2.2): '#RRGGBB' o '' (sin color). Va con la planilla (sincronizado y al .xlsx).
+const TC_RE = /^#[0-9A-F]{6}$/i;
+function tcOf(id) {
+  if (!sheet) return '';
+  const src = id === (sheet.ha || H0) ? sheet : (sheet.hojas || []).find((x) => x.id === id);
+  const v = src && src.tc;
+  return TC_RE.test(v || '') ? v : '';
+}
+// Letra blanca o negra según lo oscuro del color
+function tcText(hex) {
+  const n = parseInt(hex.slice(1), 16); const r = n >> 16; const g = (n >> 8) & 255; const b = n & 255;
+  return (0.299 * r + 0.587 * g + 0.114 * b) > 150 ? '#202124' : '#FFFFFF';
+}
+const TC_COLS = ['#C00000', '#FF0000', '#ED7D31', '#FFC000', '#FFFF00', '#92D050', '#00B050', '#00B0F0', '#0070C0', '#002060', '#7030A0', '#FF66CC', '#7F7F7F', '#000000'];
+function tabColorMenu(id) {
+  if (isRO()) { roNotice(); return; }
+  const h = hojasOf(sheet).find((x) => x.id === id);
+  if (!h) return;
+  const cur = tcOf(id).toUpperCase();
+  openDialog(`Color de la pestaña «${h.n}»`, `<div class="tc-sw" role="group" aria-label="Colores">`
+    + `<button type="button" class="sw sw-none${!cur ? ' on' : ''}" data-tc="" aria-label="Sin color" title="Sin color">∅</button>`
+    + TC_COLS.map((c) => `<button type="button" class="sw${cur === c ? ' on' : ''}" data-tc="${c}" style="background:${c}" aria-label="${c}" title="${c}"></button>`).join('')
+    + '</div><p class="st-nota">Va con la planilla (también al exportar a Excel).</p>');
+  $('dialog-body').querySelectorAll('[data-tc]').forEach((b) => b.addEventListener('click', () => { closeDialog(); setTabColor(id, b.dataset.tc); }));
+}
+function setTabColor(id, color) {
+  if (!sheet) return;
+  const h = hojasOf(sheet).find((x) => x.id === id);
+  const was = tcOf(id); const to = TC_RE.test(color || '') ? color.toUpperCase() : '';
+  if (!h || was.toUpperCase() === to) return;
+  bookDo(`Color de la pestaña «${h.n}»${to ? '' : ': sin color'}`, [{ t: 'meta', id, f: 'tc', b: was, a: to }], sheet.ha, { msg: to ? `Pestaña «${h.n}» con color` : `Pestaña «${h.n}» sin color` });
 }
 function goHoja(id) {
   if (!sheet || id === sheet.ha) return;
@@ -4578,6 +4691,7 @@ function hojaMenu(id) {
   const list = hojasOf(sheet); const i = list.findIndex((x) => x.id === id);
   showMenu(`Hoja «${h.n}»`, [
     { label: 'Renombrar…', fn: () => renameHoja(id) },
+    { label: `Color de la pestaña…${tcOf(id) ? ' (tiene)' : ''}`, fn: () => tabColorMenu(id) }, // v0.2.2
     { label: 'Duplicar', fn: () => dupHoja(id) },
     { label: '← Mover a la izquierda', fn: () => moveHoja(id, -1), disabled: i <= 0 },
     { label: 'Mover a la derecha →', fn: () => moveHoja(id, 1), disabled: i >= list.length - 1 },
@@ -4930,7 +5044,8 @@ const KEYS = [
   ['Grilla', [
     ['Flechas · Tab', 'Moverse (con Mayús: elegir un rango)'],
     ['Enter · F2', 'Escribir en la celda (Esc: cancelar)'],
-    ['Supr', 'Borrar el contenido'],
+    ['Supr · Retroceso', 'Preguntar: Eliminar filas/columnas o Borrar el contenido · Borrar sin preguntar'],
+    ['Ctrl+clic · Ctrl+arrastrar', 'Sumar celdas o rangos a lo elegido (el pie los calcula juntos; Ctrl+Mayús+clic agranda el último)'],
     ['Ctrl+A', 'Elegir todo'],
     ['Ctrl+C · X · V', 'Copiar · Cortar · Pegar (también con Excel)'],
     ['Ctrl+Mayús+V', 'Pegar solo los valores (clic derecho en Pegar: pegado especial)'],
@@ -5250,12 +5365,13 @@ const FB_BTNS = [
 ];
 function drawFmtBar() {
   if (!fmtBar) return;
-  fmtBar.innerHTML = FB_BTNS.map((x) => {
+  // v0.2.2: los botones se deslizan adentro de .fb-scroll; el ▴ para esconder la barra queda fijo a la derecha, afuera
+  fmtBar.innerHTML = `<div class="fb-scroll">${FB_BTNS.map((x) => {
     if (x === '|') return '<span class="fb-sep" aria-hidden="true"></span>';
     const [q, html, t] = x;
     const inner = html || (q === 'wr' ? alIcon('wrap') : q === 'bd' ? bdIcon('all') : alIcon(q));
     return `<button type="button" class="fb fb-${q}" data-q="${q}" aria-label="${esc(t)}" title="${esc(t)}">${inner}</button>`;
-  }).join('');
+  }).join('')}</div>`;
 }
 drawFmtBar();
 function paintFmtBar() {
@@ -5552,6 +5668,7 @@ function paintFileBar(scroll = false) {
     return `<button class="fl${on ? ' on' : ''}${x.g ? ' g' : ''}" type="button" role="tab" aria-selected="${on}" data-id="${esc(id)}" title="${esc(n)}${x.g ? ' (hoja de Google)' : ''}">${esc(n)}</button>`;
   }).join('')}</div>`
     + '<button class="fl-add" type="button" data-act="new" aria-label="Planilla nueva" title="Planilla nueva">+</button>';
+  arXAdd('tira'); paintDocks(); // v0.2.2
   const nb = fileBar.querySelector('.fl-tabs');
   nb.scrollLeft = left;
   if (scroll) { const on = nb.querySelector('.fl.on'); if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
@@ -5666,10 +5783,15 @@ const decOf = (x) => { const s = String(Number(x.toPrecision(12))); const m = /\
 const isPctNf = (nf) => !!nf && /%/.test(String(nf).replace(/"[^"]*"|\\./g, ''));
 // Números y cantidades del rango elegido (solo las celdas con algo: con un rango enorme se recorren las celdas escritas).
 // v0.1.1: también cuántos números son porcentajes (np), el largo total (len) y, con una sola celda, su fecha (date).
-function statOf(R = rect()) {
+// v0.2.2: con varios rangos (Ctrl + clic), de todos juntos (cada celda una vez)
+function statOf(Rs = rects()) {
+  if (!Array.isArray(Rs)) Rs = [Rs];
   const o = { n: 0, nn: 0, np: 0, sum: 0, min: Infinity, max: -Infinity, d: 0, len: 0, date: null };
-  const one1 = R.r1 === R.r2 && R.c1 === R.c2;
+  const R0 = Rs[0];
+  const one1 = Rs.length === 1 && R0.r1 === R0.r2 && R0.c1 === R0.c2;
+  const seen = Rs.length > 1 ? new Set() : null;
   const one = (k) => {
+    if (seen) { if (seen.has(k)) return; seen.add(k); }
     const raw = sheet.cells[k];
     if (raw == null || raw === '') return;
     const st = sheet.styles && sheet.styles[k]; const nf = st && st.nf;
@@ -5703,13 +5825,17 @@ function statOf(R = rect()) {
     if (x < o.min) o.min = x;
     if (x > o.max) o.max = x;
   };
-  const area = (R.r2 - R.r1 + 1) * (R.c2 - R.c1 + 1);
   const keys = Object.keys(sheet.cells);
-  if (area > keys.length) {
-    for (const k of keys) { const p = parseRef(k); if (p && inRect(p.r, p.c, R)) one(k); }
-  } else for (let r = R.r1; r <= R.r2; r++) for (let c = R.c1; c <= R.c2; c++) one(ref(r, c));
+  let areaAll = 0;
+  for (const R of Rs) {
+    const area = (R.r2 - R.r1 + 1) * (R.c2 - R.c1 + 1);
+    areaAll += area;
+    if (area > keys.length) {
+      for (const k of keys) { const p = parseRef(k); if (p && inRect(p.r, p.c, R)) one(k); }
+    } else for (let r = R.r1; r <= R.r2; r++) for (let c = R.c1; c <= R.c2; c++) one(ref(r, c));
+  }
   o.d = Math.min(o.d, 6);
-  o.one = one1 || area === 1;
+  o.one = one1 || areaAll === 1;
   return o;
 }
 // Una fecha en varios formatos cortos (v0.1.1), para leerla de distintas formas
@@ -5886,6 +6012,7 @@ function applyAreas() {
   const back = $('despejar-off');
   if (back) back.hidden = !despejado;
   paintFileBar(); applyFmtBar();
+  paintDocks(); // v0.2.2
   if (editing) fitFormula();
   if (view === 'tabla' && sheet) { placeFill(); if (editing && !cellEd.hidden) placeEditor(); }
 }
@@ -5899,11 +6026,80 @@ function areaWire(box) {
   box.querySelectorAll('[data-area]').forEach((x) => x.addEventListener('change', () => areaSet(x.dataset.area, x.checked)));
 }
 function showAreas() {
-  openDialog('Áreas de la pantalla', '<p class="st-nota">Destildá las que no quieras ver (en este dispositivo). El botón ⤢ de arriba esconde todas de una vez.</p>'
+  openDialog('Vista: áreas de la pantalla', '<p class="st-nota">Destildá las que no quieras ver (en este dispositivo). Cada área también se esconde con su botón ▴/▾ y vuelve con el botoncito que queda en su lugar. El botón ⤢ de arriba esconde todas de una vez.</p>'
     + `${areaChecks()}<div class="aj-acc"><button class="text-btn" type="button" id="ar-todas">Mostrar todas</button><button class="text-btn" type="button" id="ar-desp">${despejado ? 'Volver a ver las áreas' : 'Despejar «Visual» de pantalla'}</button></div>`);
   areaWire($('dialog-body'));
   $('ar-todas').addEventListener('click', () => { for (const A of AREAS) areaSet(A.k, true); closeDialog(); showAreas(); });
   $('ar-desp').addEventListener('click', () => { closeDialog(); setDespejado(!despejado); });
+}
+// ---------- Esconder y mostrar cada área desde la pantalla (v0.2.2) ----------
+// Cada área tiene a la derecha un botoncito ▴ (las de arriba) o ▾ (las de abajo) que la esconde: el espacio queda para la
+// planilla. En su lugar queda un botoncito chico, «▾ Fórmula», arriba (o abajo) a la derecha de la planilla, encima de
+// ella (no ocupa lugar), que la vuelve a mostrar. Lo mismo desde el botón «Vista» (barra de vistas) o ⋮, con casillas.
+// eslint-disable-next-line no-var
+var AR_INIT = false; // (var: paintHojas/paintFileBar pueden correr antes de llegar acá, al abrir la app)
+const AR_EL = { tira: ['filebar'], vistas: ['viewbar'], formula: ['formula-bar'], formatos: ['fmtbar'], hojas: ['hojabar'], pie: ['statbar'], botones: ['grid-bar', 'ficha-bar'] };
+const AR_TOP = ['tira', 'vistas', 'formula', 'formatos'];
+const AR_CORTO = { tira: 'Planillas', vistas: 'Vistas', formula: 'Fórmula', formatos: 'Formatos', hojas: 'Hojas', pie: 'Pie', botones: 'Botones' };
+const arName = (k) => (AREAS.find((A) => A.k === k) || {}).n || k;
+const arX = (k) => `<button class="ar-x" type="button" data-ax="${k}" aria-label="Esconder: ${esc(arName(k))}" title="Esconder «${esc(arName(k))}» (vuelve con el botoncito que queda en su lugar o con Vista)">${AR_TOP.includes(k) ? '▴' : '▾'}</button>`;
+// Agrega el botón para esconder (las barras que se vuelven a dibujar lo llaman después de dibujar)
+function arXAdd(k) {
+  if (!AR_INIT) return;
+  for (const id of AR_EL[k] || []) {
+    const el = $(id);
+    if (el && ![...el.children].some((x) => x.classList.contains('ar-x'))) el.insertAdjacentHTML('beforeend', arX(k));
+  }
+}
+// ¿El área se vería en lo que está abierto ahora? (si no, no hace falta el botoncito para volver a verla)
+function arApplies(k) {
+  if (k === 'tira' || k === 'vistas') return true;
+  if (!sheet || ixOpen) return false;
+  if (k === 'hojas') return multiOn() || hojasOf(sheet).length > 1;
+  if (k === 'botones') return view === 'tabla' || view === 'ficha';
+  return view === 'tabla'; // fórmula, formatos y pie
+}
+const docks = { top: document.createElement('div'), bot: document.createElement('div') };
+for (const [w, d] of Object.entries(docks)) {
+  d.className = `ar-dock ${w}`; d.hidden = true; d.setAttribute('role', 'toolbar');
+  d.setAttribute('aria-label', w === 'top' ? 'Áreas escondidas de arriba' : 'Áreas escondidas de abajo');
+  $('app').appendChild(d);
+}
+function paintDocks() {
+  if (!AR_INIT) return;
+  const hid = AREAS.filter((A) => !areaOn(A.k) && arApplies(A.k)).map((A) => A.k);
+  for (const [w, d] of Object.entries(docks)) {
+    const ks = hid.filter((k) => AR_TOP.includes(k) === (w === 'top'));
+    d.hidden = despejado || !ks.length;
+    d.innerHTML = ks.map((k) => `<button class="ar-chip" type="button" data-ar="${k}" aria-label="Mostrar: ${esc(arName(k))}" title="Mostrar «${esc(arName(k))}» (mantener apretado: Vista)">${w === 'top' ? '▾' : '▴'} ${esc(AR_CORTO[k])}</button>`).join('');
+  }
+  placeDocks();
+}
+// Arriba (o abajo) a la derecha de lo que se ve (Grilla, Reporte, Ficha o Índice)
+function placeDocks() {
+  if (docks.top.hidden && docks.bot.hidden) return;
+  const main = ['grid-wrap', 'reporte', 'ficha', 'indice'].map((id) => $(id)).find((el) => el && !el.hidden && el.getBoundingClientRect().height > 0);
+  if (!main) return;
+  const q = main.getBoundingClientRect();
+  docks.top.style.top = `${Math.round(q.top + 2)}px`;
+  docks.bot.style.bottom = `${Math.round(window.innerHeight - q.bottom + 2)}px`;
+}
+document.addEventListener('pointerdown', (e) => { if (e.target.closest && e.target.closest('[data-ax], [data-ar]')) e.preventDefault(); }, true); // no saca el foco
+document.addEventListener('click', (e) => {
+  const x = e.target.closest && e.target.closest('[data-ax]');
+  const c = e.target.closest && e.target.closest('[data-ar]');
+  if (!x && !c) return;
+  e.stopPropagation(); e.preventDefault(); // (en captura: la barra no recibe el toque)
+  if (x) { areaSet(x.dataset.ax, false); snack(`«${arName(x.dataset.ax)}» escondida: vuelve con «${AR_TOP.includes(x.dataset.ax) ? '▾' : '▴'} ${AR_CORTO[x.dataset.ax]}» (o con Vista)`); } else areaSet(c.dataset.ar, true);
+}, true);
+for (const d of Object.values(docks)) d.addEventListener('contextmenu', (e) => { e.preventDefault(); showAreas(); });
+window.addEventListener('resize', placeDocks);
+if (window.ResizeObserver) { const ro = new ResizeObserver(() => placeDocks()); ['grid-wrap', 'reporte', 'ficha', 'indice'].forEach((id) => { if ($(id)) ro.observe($(id)); }); }
+AR_INIT = true;
+for (const k of Object.keys(AR_EL)) arXAdd(k);
+{
+  const vb = $('btn-vista'); // acceso directo a Vista (casillas de las áreas)
+  if (vb) vb.addEventListener('click', showAreas);
 }
 {
   const btn = $('btn-despejar');

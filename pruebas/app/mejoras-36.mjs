@@ -33,7 +33,7 @@ async function typeAt(refName, text) {
   await page.$eval('#formula', (x) => { x.value = ''; });
   await page.keyboard.type(text); await page.keyboard.press('Enter'); await wait(120);
 }
-const pie = () => page.$eval('#statbar', (x) => (x.hidden ? '(oculto)' : x.textContent.trim()));
+const pie = () => page.$eval('#statbar', (x) => (x.hidden ? '(oculto)' : x.querySelector('#st-btn').textContent.trim()));
 const hojas = () => page.$$eval('#hojabar .hj', (b) => b.map((x) => `${x.textContent}${x.classList.contains('on') ? '*' : ''}`).join(' | '));
 const tira = () => page.$$eval('#filebar .fl', (b) => b.map((x) => `${x.textContent}${x.classList.contains('on') ? '*' : ''}`).join(' | '));
 const size = () => page.evaluate(() => ({ r: document.querySelectorAll('#grid tbody th[data-r]').length, c: document.querySelectorAll('#grid thead th[data-c]').length }));

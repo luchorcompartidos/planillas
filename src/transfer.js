@@ -378,6 +378,9 @@ function readSheet(ws, name, lost) {
     const fr = Math.max(0, Math.min(Math.round(+fv.ySplit || 0), 1000)); const fc = Math.max(0, Math.min(Math.round(+fv.xSplit || 0), MAX_COLS));
     if (fr || fc) file.frz = { r: fr, c: fc };
   }
+  // Color de la pestaña (v0.2.2; solo el RGB, no los colores del tema)
+  const tca = ws.properties && ws.properties.tabColor && ws.properties.tabColor.argb;
+  if (/^[0-9A-F]{8}$/i.test(tca || '')) file.tc = `#${tca.slice(2).toUpperCase()}`;
   file.rows = mr + 1;
   file.cols = mc + 1;
   return file;
@@ -574,6 +577,8 @@ function writeSheet(ws, file, calc, names) {
     if (!R || (R.r1 === R.r2 && R.c1 === R.c2)) continue;
     try { ws.mergeCellsWithoutStyle(R.r1 + 1, R.c1 + 1, R.r2 + 1, R.c2 + 1); } catch (e) { console.warn('Planillas: combinar', s, e); }
   }
+  // Color de la pestaña (v0.2.2)
+  if (/^#[0-9A-F]{6}$/i.test(file.tc || '')) ws.properties.tabColor = { argb: `FF${file.tc.slice(1).toUpperCase()}` };
   const fz = file.frz || {};
   if (fz.r > 0 || fz.c > 0) {
     const xs = Math.max(0, fz.c | 0); const ys = Math.max(0, fz.r | 0);

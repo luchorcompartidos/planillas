@@ -29,7 +29,7 @@ async function typeAt(refName, text) {
   await page.$eval('#formula', (x) => { x.value = ''; });
   await page.keyboard.type(text); await page.keyboard.press('Enter'); await wait(120);
 }
-const pie = () => page.$eval('#statbar', (x) => (x.hidden || getComputedStyle(x).display === 'none' ? '(oculto)' : x.textContent.trim()));
+const pie = () => page.$eval('#statbar', (x) => (x.hidden || getComputedStyle(x).display === 'none' ? '(oculto)' : x.querySelector('#st-btn').textContent.trim()));
 const td = (r, c) => `#grid tbody td[data-r="${r}"][data-c="${c}"]`;
 const shown = (sel) => page.$eval(sel, (x) => !x.hidden && getComputedStyle(x).display !== 'none' && x.offsetHeight > 0).catch(() => false);
 // Elegir una parte del texto de la barra de fórmula (como con el dedo o el mouse)

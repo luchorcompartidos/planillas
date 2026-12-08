@@ -8,7 +8,8 @@
 // esperan en sheet.hojas (la lista entera, también la '0'; la que se ve, solo con id, n y o).
 // toWork() pasa de guardado a memoria y toStored() de memoria a guardado. hojasData() (v0.0.28) da todas con su
 // contenido, de cualquiera de los dos (para el .xlsx y las fórmulas con otra hoja).
-export const HF = ['rows', 'cols', 'cells', 'styles', 'colW', 'rowH', 'frz', 'tipos', 'merges', 'vista', 'view'];
+// tc (v0.2.2): color de la pestaña ('#RRGGBB'; sin = el de siempre)
+export const HF = ['rows', 'cols', 'cells', 'styles', 'colW', 'rowH', 'frz', 'tipos', 'merges', 'vista', 'view', 'tc'];
 export const H0 = '0';
 export const NAME0 = 'Hoja1';
 export const NAME_MAX = 31; // como Excel
@@ -127,7 +128,7 @@ export const ordersOf = (ids) => Object.fromEntries(ids.map((id, i) => [id, i]))
 //   { t: 'add', id, d }   hoja nueva (d = todo lo suyo: n, o y los HF; al deshacerla se guarda cómo quedó, para rehacer)
 //   { t: 'del', id, d }   hoja borrada (d = cómo estaba)
 //   { t: 'del0', nx, d }  borrar la primera guardada ('0'): la hoja «nx» pasa a su lugar (d = cómo estaba la '0')
-//   { t: 'meta', id, f: 'n' | 'o', b, a }   nombre u orden (antes / después)
+//   { t: 'meta', id, f: 'n' | 'o' | 'tc', b, a }   nombre, orden o color de la pestaña (v0.2.2; '' = sin color)
 //   { t: 'cell', id, k, b, a }   una celda (las fórmulas que nombran la hoja; null = vacía)
 const clone = (x) => (x === undefined ? undefined : JSON.parse(JSON.stringify(x)));
 const exOf = (st, id) => (Array.isArray(st.hojas) ? st.hojas.find((h) => h && h.id === id) : null) || null;
@@ -155,11 +156,13 @@ export function removeHoja(st, id) {
   if (!st.hojas.length) delete st.hojas;
 }
 export function getMeta(st, id, f) {
+  if (f === 'tc') { const src = id === H0 ? st : exOf(st, id); return !src ? undefined : src.tc || ''; }
   if (id === H0) return f === 'n' ? st.hn || NAME0 : num(st.ho);
   const h = exOf(st, id);
   return !h ? undefined : f === 'n' ? h.n : num(h.o);
 }
 export function setMeta(st, id, f, v) {
+  if (f === 'tc') { const src = id === H0 ? st : exOf(st, id); if (src) { if (v) src.tc = v; else delete src.tc; } return; }
   if (id === H0) {
     if (f === 'n') { if (!v || v === NAME0) delete st.hn; else st.hn = v; } else if (!num(v)) delete st.ho; else st.ho = num(v);
     return;

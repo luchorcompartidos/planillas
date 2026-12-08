@@ -31,7 +31,7 @@ async function typeAt(refName, text) {
   await page.$eval('#formula', (x) => { x.value = ''; });
   await page.keyboard.type(text); await page.keyboard.press('Enter'); await wait(120);
 }
-const pie = (p = page) => p.$eval('#statbar', (x) => (x.hidden ? '(oculto)' : x.textContent.trim()));
+const pie = (p = page) => p.$eval('#statbar', (x) => (x.hidden ? '(oculto)' : x.querySelector('#st-btn').textContent.trim()));
 const center = (sel, p = page) => p.$eval(sel, (x) => { const b = x.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; });
 const touch = (type, pt) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: pt.x, y: pt.y, id: 1 }] });
 async function holdDrag(from, toPt, hold = 600) {

@@ -856,3 +856,43 @@ body.despejado .share-banner { display: none !important; }
 .rt-x { font-size: 14px; padding: 0 10px; }
 .rt-sw { margin-bottom: 4px; }
 .rt-pick { margin: 6px 0 0; font-size: 13px; color: var(--texto-2); }
+
+/* ---------- v0.2.2 ---------- */
+/* Supr: el botón que toma Enter */
+.dialog-actions .text-btn.def { font-weight: 700; }
+/* Color de la pestaña de la hoja: sin elegir, la pestaña toma el color; elegida, una raya del color arriba */
+.hj.tc:not(.on) { background: var(--tc); color: var(--tc-t); }
+.hj.tc.on { border-top-color: var(--tc); box-shadow: inset 0 -3px 0 var(--tc); }
+.tc-sw { display: flex; flex-wrap: wrap; gap: 8px; max-width: 280px; }
+.tc-sw .sw { width: 32px; height: 32px; border-radius: 6px; border: 1px solid #0003; padding: 0; font: 600 14px/1 system-ui, sans-serif; color: var(--texto-2); background: #fff; }
+.tc-sw .sw.on { box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--verde); }
+/* Botoncito para esconder cada área (▴ las de arriba, ▾ las de abajo) */
+.ar-x {
+  flex: none; align-self: center; width: 22px; height: 22px; margin: 0 3px; padding: 0; border: 0; border-radius: 50%;
+  background: rgba(0,0,0,.07); color: var(--texto-2); font-size: 11px; line-height: 1;
+  display: flex; align-items: center; justify-content: center; opacity: .8; cursor: pointer;
+}
+.ar-x:active { background: rgba(0,0,0,.18); }
+.viewbar .ar-x, .filebar .ar-x { background: rgba(255,255,255,.16); color: #fff; }
+.filebar .ar-x { margin-bottom: 5px; }
+.fmtbar { overflow: hidden; padding-right: 0; }
+.fb-scroll { display: flex; align-items: center; gap: 2px; flex: 1; min-width: 0; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+.fb-scroll::-webkit-scrollbar { display: none; }
+.fmtbar .ar-x { margin-left: 4px; }
+.hojabar .ar-x, .statbar .ar-x { margin-right: 5px; }
+.bottombar .ar-x { margin-left: 0; }
+@media (pointer: coarse) { .ar-x { width: 26px; height: 26px; font-size: 12px; } }
+/* Lo escondido: un botoncito encima de la planilla (no ocupa lugar), arriba o abajo a la derecha, para volver a verlo */
+.ar-dock { position: fixed; right: 4px; z-index: 6; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; max-width: calc(100% - 60px); pointer-events: none; }
+.ar-dock[hidden], .kb-open .ar-dock { display: none; }
+.ar-chip {
+  pointer-events: auto; border: 0; border-radius: 11px; padding: 2px 9px; min-height: 22px; font-size: 11.5px; font-weight: 600;
+  background: rgba(20,87,58,.82); color: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.25); white-space: nowrap; cursor: pointer;
+}
+.ar-chip:active { background: rgba(20,87,58,.98); }
+@media (pointer: coarse) { .ar-chip { min-height: 26px; padding: 3px 10px; font-size: 12.5px; } }
+/* Acceso directo a Vista (casillas de las áreas), en la barra de vistas */
+.fzb.vista-b { color: #fff; }
+.fzb.vista-b:active { background: rgba(255,255,255,.3); }
+/* La barra de fórmula vacía (con el texto de ayuda) no crece a dos renglones por el botón ▴ */
+.formula.exp:placeholder-shown { white-space: pre; overflow-wrap: normal; }
