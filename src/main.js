@@ -54,6 +54,7 @@ import {
 } from './formulas.js';
 import { fillLine } from './relleno.js';
 import { richHtml, setRun, clearRuns, shiftRuns, allHave } from './texto-rico.js';
+import { CF_TIPOS, CF_PRESETS, CF_SCALE, cfTipo, cfCompute, cfDesc, cfShift, cfRangeOk, cfRanges, cfHasFmt } from './condicional.js';
 import { formatRaw, formatNumber, isDateNf } from './formato.js';
 import { takeBase, diff as histDiff, advance as histAdvance, apply as histApply, autoLabel, makeHistory } from './historial.js';
 import { initPwa, canOfferInstall, installApp } from './pwa.js';
@@ -261,7 +262,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) onLea
 function refreshVolatile() {
   if (!sheet || editing || !calcNow().hasVolatile()) return;
   calcGen++;
-  if (view === 'tabla') repaintFormulas(); else if (view === 'reporte') renderReport();
+  if (view === 'tabla') { repaintFormulas(); cfAfterEdit(); } else if (view === 'reporte') renderReport();
 }
 
 // ---------- Deshacer / Rehacer general (Etapa 2c-2, v0.0.19) ----------
@@ -459,6 +460,8 @@ function shift(axis, at, delta) {
     }
     sheet.merges = list.filter((N) => N.r2 > N.r1 || N.c2 > N.c1).map(rangeName);
   }
+  // Formato condicional (v0.2.3): los rangos se corren, agrandan o achican como las combinadas; las fórmulas de las reglas, como las de las celdas
+  if (Array.isArray(sheet.cf) && sheet.cf.length) sheet.cf = cfShift(sheet.cf, axis, at, d, n, (v) => refs(v, scopeFor(hn)));
   // Insertar o eliminar dentro de lo inmovilizado lo agranda o achica (como Excel)
   const fz = sheet.frz && (sheet.frz[axis] | 0);
   if (fz && at < fz) sheet.frz = { ...sheet.frz, [axis]: Math.max(0, d > 0 ? fz + n : fz - (Math.min(fz, at + n) - at)) };
@@ -539,18 +542,25 @@ function cellCss(st, tall, nb) {
   if (bd) {
     for (const [k, side] of Object.entries(SIDE)) {
       const b = bd[k];
-      if (b && BORDER[b.st]) s += `border-${side}:${BORDER[b.st]} ${HEX.test(b.c) ? b.c : '#000'};`;
+      // v0.2.3: las líneas medias y gruesas siguen al zoom (a 50 % una gruesa ya no tapa la celda; a 200 % se nota)
+      if (b && BORDER[b.st]) s += `border-${side}:${BORDER[b.st].replace(/^([23])px/, (m, n) => `max(1px, calc(${n}px * var(--zg, 1)))`)} ${HEX.test(b.c) ? b.c : '#000'};`;
     }
   }
   if (tall && !(st && st.va)) s += 'vertical-align:bottom;'; // fila con alto propio: abajo, como en Excel
+  if (st && st.db) s += cfBarCss(st.db); // v0.2.3: barra de datos del formato condicional
   return s;
 }
+// v0.2.3: barra de datos (formato condicional) como imagen de fondo, encima del relleno
+const cfBarCss = (db) => (db && HEX.test(db.c) && db.p > 0 ? `background-image:linear-gradient(90deg,${db.c}B3 ${db.p}%,transparent ${db.p}%);` : '');
 
 // Medida que sigue al zoom de la Grilla (v0.0.15)
 const zc = (px) => `calc(${px}px * var(--zg))`;
 function render() {
   if (!sheet) return;
-  const styles = sheet.styles || {};
+  const styles0 = sheet.styles || {};
+  // v0.2.3: formato condicional encima del formato de cada celda (solo para dibujar: no se guarda en styles)
+  const cfm = cfMapNow();
+  const styles = cfm.size ? cfStyles(styles0, cfm) : styles0;
   const colW = sheet.colW || {};
   const rowH = sheet.rowH || {};
   // Filas con «Ajustar texto» en alguna celda: crecen en alto y, sin alineación vertical, van abajo (como Excel)
@@ -1391,6 +1401,7 @@ function commit() {
   if (changed) { histRecord(); setCell(sel.r, sel.c, typed); histRecord(); } // cada celda, un paso
   paintCell(sel.r, sel.c);
   if (changed) repaintFormulas(); // las fórmulas que dependen de la celda (de la hoja que se ve) muestran el resultado nuevo
+  if (changed) cfAfterEdit(); // v0.2.3: el formato condicional que cambió con el valor nuevo
   paintSelection();
   // Fórmula con error: el aviso dice qué pasa (v0.0.18)
   if (changed && isFormula(typed)) {
@@ -1628,6 +1639,7 @@ function clearCell() {
     histRecord(`Borrado ${ref(sel.r, sel.c)}`);
     paintCell(sel.r, sel.c);
     repaintFormulas(); // v0.0.34: lo que dependía de la celda borrada se recalcula ya (antes quedaba el resultado viejo)
+    cfAfterEdit(); // v0.2.3
     paintSelection();
     return;
   }
@@ -1715,6 +1727,7 @@ function openCellMenu(focus) {
   const mi = mergeInfo(R); const kb = hasKeyboard() ? ' (Ctrl+M)' : '';
   const celda = [
     { label: `Formato de celda${multi ? ` (${rectName(R)})` : ''}…`, fn: showFmt },
+    { label: `Formato condicional…${cfList().length ? ` (${cfList().length} ${cfList().length === 1 ? 'regla' : 'reglas'})` : ''}`, fn: showCf }, // v0.2.3
     { label: `Alineación y ajustar texto${multi ? ` (${rectName(R)})` : ''}…`, fn: showAlign },
     ...(mi.canMerge ? [{ label: `Combinar celdas ${rectName(R)}${kb}`, fn: mergeSel }] : []),
     ...(mi.canSplit ? [{ label: `Separar celdas${mi.inside.length === 1 ? ` ${rangeName(mi.inside[0])}` : ` (${mi.inside.length} grupos)`}${mi.canMerge ? '' : kb}`, fn: splitSel }] : []),
@@ -2477,24 +2490,68 @@ function setEdge(r, c, side, val) {
 function setBorders(where) {
   commit();
   if (isRO()) { roNotice(); return; }
-  const R = rect(); const keep = { sel, far };
-  const r2 = Math.min(R.r2, sheet.rows - 1); const c2 = Math.min(R.c2, sheet.cols - 1);
+  const keep = { sel, far };
   const pen = where === 'none' ? null : { st: bdPen.st, c: bdPen.c };
   const name = BD_WHERE.find(([x]) => x === where)[1];
-  withUndo(`Bordes: ${name.toLowerCase()} (${rectName(R)})`, () => {
-    for (let r = R.r1; r <= r2; r++) {
-      for (let c = R.c1; c <= c2; c++) {
-        const T = r === R.r1; const B = r === r2; const L = c === R.c1; const Rt = c === c2;
-        const sides = where === 'all' || where === 'none' ? ['t', 'r', 'b', 'l']
-          : where === 'out' ? [T && 't', B && 'b', L && 'l', Rt && 'r']
-            : where === 'in' ? [!T && 't', !B && 'b', !L && 'l', !Rt && 'r']
-              : [(where === 't' && T) || (where === 'b' && B) || (where === 'l' && L) || (where === 'r' && Rt) ? where : null];
-        for (const sd of sides) if (sd) setEdge(r, c, sd, pen);
+  // v0.2.3: con varios rangos (Ctrl), a cada uno
+  withUndo(`Bordes: ${name.toLowerCase()} (${rectName(rect())})`, () => {
+    for (const R of rects()) {
+      const r2 = Math.min(R.r2, sheet.rows - 1); const c2 = Math.min(R.c2, sheet.cols - 1);
+      for (let r = R.r1; r <= r2; r++) {
+        for (let c = R.c1; c <= c2; c++) {
+          const T = r === R.r1; const B = r === r2; const L = c === R.c1; const Rt = c === c2;
+          const sides = where === 'all' || where === 'none' ? ['t', 'r', 'b', 'l']
+            : where === 'out' ? [T && 't', B && 'b', L && 'l', Rt && 'r']
+              : where === 'in' ? [!T && 't', !B && 'b', !L && 'l', !Rt && 'r']
+                : [(where === 't' && T) || (where === 'b' && B) || (where === 'l' && L) || (where === 'r' && Rt) ? where : null];
+          for (const sd of sides) if (sd) setEdge(r, c, sd, pen);
+        }
       }
     }
   });
   sel = keep.sel; far = keep.far; paintSelection();
   if (fmtOpen) drawFmt();
+}
+// v0.2.3: los bordes que ya tiene lo elegido (cada línea una vez, también la que está guardada solo en la vecina)
+function bordersInSel() {
+  const out = []; const seen = new Set();
+  const bdOf = (r, c) => (r >= 0 && c >= 0 && r < sheet.rows && c < sheet.cols && sheet.styles[ref(r, c)] && sheet.styles[ref(r, c)].bd) || null;
+  for (const R of rects()) {
+    const r2 = Math.min(R.r2, sheet.rows - 1); const c2 = Math.min(R.c2, sheet.cols - 1);
+    for (let r = R.r1; r <= r2; r++) {
+      for (let c = R.c1; c <= c2; c++) {
+        const own = bdOf(r, c);
+        for (const sd of ['t', 'r', 'b', 'l']) {
+          const [o, dr, dc] = OPP[sd];
+          const nb = bdOf(r + dr, c + dc);
+          const b = (own && own[sd]) || (nb && nb[o]);
+          if (!b) continue;
+          // la misma línea vista desde las dos celdas cuenta una vez
+          const id = sd === 't' || sd === 'l' ? `${r + dr},${c + dc},${o}` : `${r},${c},${sd}`;
+          if (seen.has(id)) continue;
+          seen.add(id); out.push([r, c, sd, b]);
+        }
+      }
+    }
+  }
+  return out;
+}
+// v0.2.3: elegir otra línea (grosor/estilo) o color con algo elegido cambia en el momento los bordes que ya tiene
+// (quedan donde estaban); sin bordes, queda elegido para el próximo «dónde». Devuelve si cambió algo.
+function restyleBorders(prop, v) {
+  bdPen = { ...bdPen, [prop]: v };
+  commit();
+  if (!sheet || isRO()) return false;
+  const found = bordersInSel().filter(([, , , b]) => b[prop] !== v || (prop === 'c' && String(b.c).toUpperCase() !== v));
+  const any = bordersInSel().length > 0;
+  if (!found.length) return any;
+  const keep = { sel, far };
+  const what = prop === 'st' ? `línea ${BD_ST.find(([x]) => x === v)[1].toLowerCase()}` : 'color de la línea';
+  withUndo(`Bordes: ${what} (${rectName(rect())})`, () => {
+    for (const [r, c, sd, b] of found) setEdge(r, c, sd, { st: b.st, c: b.c, [prop]: v });
+  });
+  sel = keep.sel; far = keep.far; paintSelection();
+  return true;
 }
 let fmtOpen = false;
 function setFmt(key, v, label) {
@@ -2564,7 +2621,7 @@ function drawFmt() {
     + BD_ST.map(([x, l]) => `<button type="button" class="fm-o${bdPen.st === x ? ' on' : ''}" data-f="bds" data-v="${x}" aria-label="${l}"><i style="border-top:${bdCss(x)};color:${bdPen.c}"></i><small>${l}</small></button>`).join('')
     + '</div><div class="fm-sub">Color de la línea</div><div class="fm-sw" role="group">'
     + BD_COLS.map((c) => `<button type="button" class="sw${bdPen.c === c ? ' on' : ''}" data-f="bdc" data-v="${c}" style="background:${c}" aria-label="${c}"></button>`).join('')
-    + '</div><p class="al-nota">Elegí la línea y el color, y después dónde va el borde. «Ninguno» los saca (también la línea compartida con las celdas de al lado).</p>'
+    + '</div><p class="al-nota">Elegí la línea y el color, y después dónde va el borde. Si lo elegido ya tiene bordes, tocar otra línea u otro color los cambia en el momento (quedan donde están). «Ninguno» los saca (también la línea compartida con las celdas de al lado).</p>'
     + `<div class="al-lbl">Número, fecha o moneda</div><div class="fm-nf">`
     + (known ? '' : `<button type="button" class="fm-o on" data-f="nf" data-v="${esc(cur)}"><span>Importado: ${esc(cur)}</span><small>${esc(sample(cur))}</small></button>`)
     + NF_OPTS.map(([x, l]) => `<button type="button" class="fm-o${x === cur ? ' on' : ''}" data-f="nf" data-v="${esc(x)}"><span>${l}</span><small>${esc(sample(x))}</small></button>`).join('')
@@ -2580,11 +2637,238 @@ $('menu-items').addEventListener('click', (e) => {
   if (FMT_TXT[f]) { toggleFmt(f); return; }
   const v = b.dataset.v || '';
   if (f === 'bdw') { setBorders(v); return; }
-  if (f === 'bds' || f === 'bdc') { bdPen = { ...bdPen, [f === 'bds' ? 'st' : 'c']: v }; drawFmt(); return; }
+  if (f === 'bds' || f === 'bdc') { // v0.2.3: cambia los bordes que ya hay en lo elegido
+    const did = restyleBorders(f === 'bds' ? 'st' : 'c', v); drawFmt();
+    if (!did) snack('Ahora elegí dónde va el borde (Todos, Exterior…)');
+    return;
+  }
   if (f === 'fn') { setFmt('fn', v, v ? `Fuente: ${v}` : 'Fuente automática'); return; }
   if (f === 'fs') { setFmt('fs', v ? +v : 0, v ? `Tamaño: ${v} pt` : 'Tamaño normal'); return; }
   if (f === 'nf') { const o = NF_OPTS.find(([x]) => x === v); setFmt('nf', v, `Formato: ${o ? o[1] : v}`); return; }
   setFmt(f, v, f === 'fc' ? (v ? 'Color del texto' : 'Color automático') : (v ? 'Relleno' : 'Sin relleno'));
+});
+
+// ---------- Formato condicional (v0.2.3) ----------
+// Reglas por hoja en sheet.cf (condicional.js): cambian cómo se ve una celda según su valor (relleno, color, negrita…,
+// escalas de colores y barras de datos), sin tocar su formato propio. Se ven en la Grilla y en el Reporte (no en la
+// Ficha), van al Deshacer (m:cf), se sincronizan (Yjs «cf») y van y vienen con el .xlsx. Se manejan en un diálogo:
+// barra de formatos (botón de barras), Más… / mantener apretada una celda → «Formato condicional…».
+var cfCache = null; // { gen, cells, cf, rows, cols, map }
+var cfDrawn = ''; // firma del formato condicional dibujado en la Grilla (para saber si hay que volver a dibujar)
+function cfList() { return sheet && Array.isArray(sheet.cf) ? sheet.cf : []; }
+function cfMapNow() {
+  const rules = cfList();
+  if (!rules.length) return new Map();
+  if (cfCache && cfCache.gen === calcGen && cfCache.cells === sheet.cells && cfCache.cf === sheet.cf && cfCache.rows === sheet.rows && cfCache.cols === sheet.cols) return cfCache.map;
+  const calc = calcNow();
+  let map;
+  try {
+    map = cfCompute(rules, {
+      rows: sheet.rows, cols: sheet.cols,
+      cell: (r, c) => {
+        const k = ref(r, c); const raw = sheet.cells[k];
+        if (raw == null || raw === '') return null;
+        if (isFormula(raw)) { const v = calc.get(k); if (v instanceof FErr) return { v: null, t: String(v.code || ''), err: true }; return { v, t: valueText(v) }; }
+        return { v: raw, t: raw };
+      },
+      formula: (f, dr, dc) => {
+        try { const x = calc.evalText(offsetRefs(f, dr, dc)); return x instanceof FErr || (x && x.rng) ? null : x; } catch { return null; }
+      },
+    });
+  } catch (e) { console.warn('Planillas: formato condicional', e); map = new Map(); }
+  cfCache = { gen: calcGen, cells: sheet.cells, cf: sheet.cf, rows: sheet.rows, cols: sheet.cols, map };
+  return map;
+}
+const cfSig = (m) => { let s = ''; for (const [k, f] of m) s += `${k}${JSON.stringify(f)}`; return s; };
+function cfStyles(base, m) {
+  cfDrawn = cfSig(m);
+  const o = { ...base };
+  for (const [k, f] of m) o[k] = { ...(base[k] || {}), ...f };
+  return o;
+}
+// Formato de una celda con el condicional encima (Reporte)
+function cfAt(k, st) {
+  if (!cfList().length) return st;
+  const f = cfMapNow().get(k);
+  return f ? { ...(st || {}), ...f } : st;
+}
+// Después de escribir o borrar: si el formato condicional cambió, se vuelve a dibujar la Grilla
+function cfAfterEdit() {
+  if (!sheet || view !== 'tabla') { if (!cfList().length) cfDrawn = ''; return; }
+  if (!cfList().length) { if (cfDrawn) { cfDrawn = ''; refresh(); } return; }
+  if (cfSig(cfMapNow()) !== cfDrawn) refresh();
+}
+const CF_BG = ['#FFC7CE', '#FFEB9C', '#C6EFCE', '#DDEBF7', '#E4DFEC', '#FCE4D6', '#FFFF00', '#F2F2F2', '#D9D9D9'];
+const CF_FC = ['#9C0006', '#9C5700', '#006100', '#C00000', '#0070C0', '#7030A0', '#000000', '#7F7F7F', '#FFFFFF'];
+const CF_SC = ['#F8696B', '#FFEB84', '#63BE7B', '#5A8AC6', '#FFFFFF', '#F8CBAD', '#FCFCFF'];
+const CF_DB = ['#638EC6', '#63C384', '#FF555A', '#FFB628', '#008AEF', '#D6007B'];
+// Muestra de cómo se ve una regla
+function cfChip(x) {
+  if (x.t === 'cs2' || x.t === 'cs3') {
+    const cs = x.t === 'cs2' ? [x.c1 || '#F8696B', x.c2 || '#63BE7B'] : [x.c1 || '#F8696B', x.c2 || '#FFEB84', x.c3 || '#63BE7B'];
+    return `<span class="cf-chip" style="background:linear-gradient(90deg,${cs.join(',')})"></span>`;
+  }
+  if (x.t === 'db') return `<span class="cf-chip" style="background:linear-gradient(90deg,${x.dc || '#638EC6'}B3 60%,#fff 60%)"></span>`;
+  const st = `${x.bg ? `background:${x.bg};` : ''}${x.fc ? `color:${x.fc};` : ''}${x.b ? 'font-weight:700;' : ''}${x.i ? 'font-style:italic;' : ''}${x.s ? 'text-decoration:line-through;' : ''}`;
+  return `<span class="cf-chip cf-chip-t" style="${st}">AaBb</span>`;
+}
+const cfSelText = () => rects().map((R) => rectName(R)).join(', ');
+let cfEd = null; // regla que se está editando: { …regla, _i: lugar en la lista (-1 = nueva) }
+function showCf() {
+  commit();
+  if (!sheet) return;
+  if (view !== 'tabla' && view !== 'reporte') { snack('El formato condicional se ve en la Grilla y en el Reporte'); }
+  closeMenu(); fbClose();
+  cfEd = null;
+  openDialog('Formato condicional', '<div id="cf-box" class="cf-box"></div>', []);
+  drawCf();
+}
+function drawCf() {
+  const box = $('cf-box');
+  if (!box) return;
+  if (cfEd) { drawCfEd(box); return; }
+  $('dialog-title').textContent = `Formato condicional · ${hojaName()}`;
+  const list = cfList(); const ro = isRO();
+  const selR = rects();
+  const touches = (x) => { const Rs = cfRanges(x.r, sheet.rows, sheet.cols) || []; return Rs.some((A) => selR.some((B) => A.r1 <= B.r2 && B.r1 <= A.r2 && A.c1 <= B.c2 && B.c1 <= A.c2)); };
+  box.innerHTML = (ro ? '<p class="cf-n">Solo podés verla: no se pueden cambiar las reglas.</p>' : `<button type="button" class="text-btn cf-new" data-a="new">+ Regla nueva para ${esc(cfSelText())}</button>`)
+    + (list.length ? `<p class="cf-n">${list.length === 1 ? '1 regla' : `${list.length} reglas`} en esta hoja. Si dos cambian lo mismo, gana la de más arriba.</p>` : '<p class="cf-n">Esta hoja no tiene reglas. Una regla cambia cómo se ve cada celda según su valor (por ejemplo, en rojo las menores que 0).</p>')
+    + list.map((x, i) => `<div class="cf-row${touches(x) ? ' cf-aqui' : ''}" data-i="${i}">${cfChip(x)}`
+      + `<button type="button" class="cf-txt" data-a="edit"${ro ? ' disabled' : ''}><b>${esc(cfDesc(x))}</b><small>${esc(x.r)}${touches(x) ? ' · toca lo elegido' : ''}</small></button>`
+      + (ro ? '' : `<span class="cf-acts"><button type="button" class="cf-ib" data-a="up" aria-label="Subir (más prioridad)" title="Subir (más prioridad)"${i === 0 ? ' disabled' : ''}>▲</button>`
+        + `<button type="button" class="cf-ib" data-a="down" aria-label="Bajar" title="Bajar"${i === list.length - 1 ? ' disabled' : ''}>▼</button>`
+        + `<button type="button" class="cf-ib cf-del" data-a="del" aria-label="Borrar la regla" title="Borrar la regla">✕</button></span>`)
+      + '</div>').join('')
+    + `<div class="cf-fin">${!ro && list.some(touches) ? `<button type="button" class="text-btn danger" data-a="clrsel">Borrar las de ${esc(cfSelText())}</button>` : ''}`
+    + `${!ro && list.length > 1 ? '<button type="button" class="text-btn danger" data-a="clrall">Borrar todas</button>' : ''}<button type="button" class="text-btn" data-a="close">Listo</button></div>`;
+}
+function cfSave(list, label) {
+  if (isRO()) { roNotice(); return; }
+  const keep = { sel, far };
+  withUndo(label, () => { sheet.cf = list; });
+  sel = keep.sel; far = keep.far; if (view === 'tabla') paintSelection();
+}
+const cfNewId = () => `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+function drawCfEd(box) {
+  const x = cfEd; const T = cfTipo(x.t) || CF_TIPOS[0]; const sc = CF_SCALE(x.t);
+  $('dialog-title').textContent = x._i < 0 ? 'Regla nueva' : 'Editar la regla';
+  const groups = [];
+  for (const t of CF_TIPOS) { let g = groups.find((y) => y.n === t[3]); if (!g) { g = { n: t[3], l: [] }; groups.push(g); } g.l.push(t); }
+  const sw = (key, cols, none) => `<div class="fm-sw cf-sw">${none ? `<button type="button" class="sw sw-none${!x[key] ? ' on' : ''}" data-k="${key}" data-v="" aria-label="${none}">∅</button>` : ''}`
+    + cols.map((c) => `<button type="button" class="sw${String(x[key] || '').toUpperCase() === c ? ' on' : ''}" data-k="${key}" data-v="${c}" style="background:${c}" aria-label="${c}"></button>`).join('') + '</div>';
+  const ph = x.t === 'fx' ? `=${colName((cfRanges(x.r, sheet.rows, sheet.cols) || [{ c1: 0 }])[0].c1 || 0)}${((cfRanges(x.r, sheet.rows, sheet.cols) || [{ r1: 0 }])[0].r1 || 0) + 1}>10`
+    : ['tx', 'ntx', 'ts', 'te'].includes(x.t) ? 'texto' : x.t === 'top' || x.t === 'bot' ? '10' : 'número, fecha, texto o =fórmula';
+  let html = `<label class="cf-l">Se aplica a (rango; varios con «,»)<input id="cf-r" class="cf-in" value="${esc(x.r || '')}" autocomplete="off" spellcheck="false" enterkeyhint="done"></label>`
+    + `<button type="button" class="text-btn cf-usar" data-a="usesel">Usar lo elegido (${esc(cfSelText())})</button>`
+    + `<label class="cf-l">Dar formato si la celda…<select id="cf-t" class="cf-in">${groups.map((g) => `<optgroup label="${esc(g.n)}">${g.l.map((t) => `<option value="${t[0]}"${t[0] === x.t ? ' selected' : ''}>${esc(t[1])}</option>`).join('')}</optgroup>`).join('')}</select></label>`;
+  if (T[2] >= 1) html += `<div class="cf-vals"><input id="cf-v" class="cf-in" value="${esc(x.v || '')}" placeholder="${esc(ph)}" autocomplete="off" spellcheck="false" enterkeyhint="done"${x.t === 'top' || x.t === 'bot' ? ' inputmode="numeric"' : ''}>`
+    + (T[2] === 2 ? `<span>y</span><input id="cf-v2" class="cf-in" value="${esc(x.v2 || '')}" autocomplete="off" spellcheck="false" enterkeyhint="done">` : '')
+    + (x.t === 'top' || x.t === 'bot' ? `<label class="cf-p"><input type="checkbox" id="cf-p"${x.p ? ' checked' : ''}> %</label>` : '') + '</div>';
+  if (x.t === 'fx') html += '<p class="cf-n">La fórmula se escribe para la primera celda del rango y se corre a las demás (con «$» queda fija). Ejemplo: <b>=$C2="Pagado"</b> pinta toda la fila si la columna C dice Pagado.</p>';
+  else if (T[2] >= 1 && x.t !== 'top' && x.t !== 'bot' && !['tx', 'ntx', 'ts', 'te'].includes(x.t)) html += '<p class="cf-n">Números (1,5 · 10 %), fechas (dd/mm/aaaa), texto, o una fórmula que empiece con «=» (por ejemplo <b>=$B$1</b>). Las celdas vacías no cuentan.</p>';
+  if (sc) {
+    if (x.t === 'db') html += `<div class="al-lbl">Color de la barra</div>${sw('dc', CF_DB)}`;
+    else {
+      html += `<div class="al-lbl">Color del menor</div>${sw('c1', CF_SC)}`;
+      html += `<div class="al-lbl">${x.t === 'cs3' ? 'Color del medio (la mediana)' : 'Color del mayor'}</div>${sw('c2', CF_SC)}`;
+      if (x.t === 'cs3') html += `<div class="al-lbl">Color del mayor</div>${sw('c3', CF_SC)}`;
+    }
+  } else {
+    html += '<div class="al-lbl">Formato</div><div class="cf-pre">'
+      + CF_PRESETS.map((p, i) => `<button type="button" class="cf-pb" data-pre="${i}" style="${p.bg ? `background:${p.bg};` : ''}${p.fc ? `color:${p.fc};` : ''}${p.b ? 'font-weight:700;' : ''}">${esc(p.n)}</button>`).join('') + '</div>'
+      + `<div class="fm-sub">Relleno</div>${sw('bg', CF_BG, 'Sin relleno')}`
+      + `<div class="fm-sub">Color del texto</div>${sw('fc', CF_FC, 'Sin cambiar')}`
+      + `<div class="al-seg cf-seg">${[['b', '<b>N</b>', 'Negrita'], ['i', '<i>K</i>', 'Cursiva'], ['s', '<s>abc</s>', 'Tachado']].map(([k, h, l]) => `<button type="button" class="al-b fm-t${x[k] ? ' on' : ''}" data-tog="${k}" aria-pressed="${!!x[k]}">${h}<small>${l}</small></button>`).join('')}</div>`;
+  }
+  html += `<div class="cf-prev">Así se ve: ${cfChip(x)}</div><p class="cf-err" id="cf-err" hidden></p>`
+    + `<div class="cf-fin">${x._i >= 0 ? '<button type="button" class="text-btn danger" data-a="del1">Borrar</button>' : ''}<button type="button" class="text-btn" data-a="back">Cancelar</button><button type="button" class="text-btn cf-ok" data-a="ok">Guardar</button></div>`;
+  box.innerHTML = html;
+}
+// Lo escrito en los campos del editor → cfEd (antes de volver a dibujarlo)
+function cfRead() {
+  if (!cfEd) return;
+  const g = (id) => { const el = $(id); return el ? el.value : undefined; };
+  const r = g('cf-r'); if (r !== undefined) cfEd.r = r;
+  const v = g('cf-v'); if (v !== undefined) cfEd.v = v;
+  const v2 = g('cf-v2'); if (v2 !== undefined) cfEd.v2 = v2;
+  const p = $('cf-p'); if (p) cfEd.p = p.checked ? 1 : 0;
+}
+function cfOk() {
+  cfRead();
+  const x = cfEd; const T = cfTipo(x.t);
+  const err = (m) => { const e = $('cf-err'); e.textContent = m; e.hidden = false; };
+  const r = String(x.r || '').replace(/\s+/g, ' ').trim();
+  if (!cfRangeOk(r)) { err('El rango está mal escrito. Ejemplos: B2:B20 · A:A · B2:B20, D2:D20'); return; }
+  if (T[2] >= 1 && !String(x.v || '').trim() && !['ntx'].includes(x.t)) { err('Falta el valor.'); return; }
+  if (T[2] === 2 && !String(x.v2 || '').trim()) { err('Falta el segundo valor.'); return; }
+  if ((x.t === 'top' || x.t === 'bot') && !(Number(String(x.v).replace(',', '.')) >= 1)) { err('Escribí cuántos (1 o más).'); return; }
+  if (x.t === 'fx' && String(x.v || '').trim()[0] !== '=') x.v = `=${String(x.v).trim()}`;
+  if (!cfHasFmt(x)) { err('Elegí un formato (relleno, color del texto, negrita…).'); return; }
+  const keepK = ['t', 'v', 'v2', 'p', 'bg', 'fc', 'b', 'i', 's', 'c1', 'c2', 'c3', 'dc'];
+  const rule = { id: x.id || cfNewId(), r: r.toUpperCase() };
+  for (const k of keepK) {
+    const val = x[k];
+    if (val === undefined || val === '' || val === 0 || val === null) continue;
+    if (k === 'v2' && T[2] !== 2) continue;
+    if ((k === 'v' || k === 'p') && T[2] === 0) continue;
+    if (k === 'p' && x.t !== 'top' && x.t !== 'bot') continue;
+    if (['bg', 'fc', 'b', 'i', 's'].includes(k) && CF_SCALE(x.t)) continue;
+    if (['c1', 'c2', 'c3'].includes(k) && x.t !== 'cs2' && x.t !== 'cs3') continue;
+    if (k === 'c3' && x.t !== 'cs3') continue;
+    if (k === 'dc' && x.t !== 'db') continue;
+    rule[k] = val;
+  }
+  const list = cfList().slice();
+  if (x._i >= 0) list[x._i] = rule; else list.unshift(rule); // la nueva, con más prioridad (como Excel)
+  cfEd = null;
+  cfSave(list, `Formato condicional: ${cfDesc(rule)} (${rule.r})`);
+  drawCf();
+}
+document.addEventListener('click', (e) => {
+  const box = e.target.closest && e.target.closest('#cf-box');
+  if (!box || !sheet) return;
+  const b = e.target.closest('button');
+  if (!b) return;
+  const a = b.dataset.a;
+  if (cfEd) {
+    if (b.dataset.k) { cfRead(); cfEd[b.dataset.k] = b.dataset.v || ''; drawCf(); return; }
+    if (b.dataset.tog) { cfRead(); cfEd[b.dataset.tog] = cfEd[b.dataset.tog] ? 0 : 1; drawCf(); return; }
+    if (b.dataset.pre) { cfRead(); const p = CF_PRESETS[+b.dataset.pre]; for (const k of ['bg', 'fc', 'b', 'i', 's']) cfEd[k] = p[k] || ''; drawCf(); return; }
+    if (a === 'usesel') { cfRead(); cfEd.r = cfSelText(); drawCf(); return; }
+    if (a === 'back') { cfEd = null; drawCf(); return; }
+    if (a === 'ok') { cfOk(); return; }
+    if (a === 'del1') { const i = cfEd._i; const x = cfList()[i]; cfEd = null; if (x) cfSave(cfList().filter((_, j) => j !== i), `Regla borrada: ${cfDesc(x)}`); drawCf(); }
+    return;
+  }
+  if (a === 'close') { closeDialog(); return; }
+  if (a === 'new') { cfEd = { _i: -1, r: cfSelText(), t: 'gt', v: '', bg: '#FFC7CE', fc: '#9C0006' }; drawCf(); setTimeout(() => { const v = $('cf-v'); if (v && !hasKeyboard()) return; if (v) v.focus(); }, 0); return; }
+  const row = b.closest('.cf-row'); const i = row ? +row.dataset.i : -1;
+  const list = cfList().slice();
+  if (a === 'edit' && list[i]) { cfEd = { ...list[i], _i: i }; drawCf(); return; }
+  if ((a === 'up' || a === 'down') && list[i]) {
+    const j = a === 'up' ? i - 1 : i + 1;
+    if (j < 0 || j >= list.length) return;
+    [list[i], list[j]] = [list[j], list[i]];
+    cfSave(list, 'Formato condicional: orden de las reglas'); drawCf(); return;
+  }
+  if (a === 'del' && list[i]) { const x = list[i]; list.splice(i, 1); cfSave(list, `Regla borrada: ${cfDesc(x)}`); drawCf(); return; }
+  if (a === 'clrall') { cfSave([], 'Formato condicional: todas las reglas borradas'); drawCf(); return; }
+  if (a === 'clrsel') {
+    const selR = rects();
+    const keep = list.filter((x) => !(cfRanges(x.r, sheet.rows, sheet.cols) || []).some((A) => selR.some((B) => A.r1 <= B.r2 && B.r1 <= A.r2 && A.c1 <= B.c2 && B.c1 <= A.c2)));
+    cfSave(keep, `Formato condicional: reglas de ${cfSelText()} borradas`); drawCf();
+  }
+});
+document.addEventListener('change', (e) => {
+  if (!cfEd || !e.target || e.target.id !== 'cf-t') return;
+  cfRead();
+  const was = cfEd.t; cfEd.t = e.target.value;
+  if (CF_SCALE(cfEd.t) !== CF_SCALE(was) && !CF_SCALE(cfEd.t) && !cfHasFmt(cfEd)) { cfEd.bg = '#FFC7CE'; cfEd.fc = '#9C0006'; }
+  drawCf();
+});
+document.addEventListener('keydown', (e) => {
+  if (!cfEd || e.key !== 'Enter' || !e.target || !e.target.closest || !e.target.closest('#cf-box') || e.target.tagName !== 'INPUT') return;
+  e.preventDefault(); cfOk();
 });
 
 // ---------- Lista de funciones («fx» de la barra de fórmula, v0.0.18) ----------
@@ -3683,6 +3967,7 @@ function repCss(st, claro) {
   const bg = HEX.test(st.bg) && !/^#FFFFFF$/i.test(st.bg) ? st.bg : null;
   if (bg) { const x = claro ? bg : `${bg}59`; s += `background-image:linear-gradient(${x},${x});`; }
   if (HEX.test(st.fc) && (claro || lum(st.fc) > 0.45)) s += `color:${st.fc};`;
+  if (st.db && HEX.test(st.db.c) && st.db.p > 0) s += `background-image:linear-gradient(90deg,${st.db.c}${claro ? 'B3' : '73'} ${st.db.p}%,transparent ${st.db.p}%);`; // v0.2.3
   return s;
 }
 // ---------- Reporte: dibujar solo las filas que se ven (paso 9 / 3c-3c-2, v0.0.30) ----------
@@ -3899,7 +4184,7 @@ function renderReport() {
   const rowHtml = (r, k) => {
     let h = `<tr data-r="${r}"${franjas && k % 2 ? ' class="f"' : ''}>`;
     cols.forEach((c, i) => {
-      const k2 = ref(r, c); const sty = sheet.styles[k2];
+      const k2 = ref(r, c); const sty = cfAt(k2, sheet.styles[k2]); // v0.2.3: con el formato condicional
       const err = isFormula(sheet.cells[k2]) && resultAt(r, c) instanceof FErr;
       const cls = `${i < nf ? `fija${i === 0 ? ' f0' : ''}` : ''}${nums.has(c) ? ' num' : ''}${err ? ' err' : ''}`.trim();
       const css = repCss(sty, claro);
@@ -4822,6 +5107,7 @@ function fileMenu(f) {
   const role = myRole(f.id);
   showMenu(f.name, [
     { label: 'Abrir', fn: async () => { hideFiles(); if (f.id !== sheet.id) await openFile(await getFile(f.id) || f); } },
+    ocItem(f), // v0.2.3
     ...(role === 'owner' ? [{ label: 'Compartir…', fn: () => showShare(f.id) }] : role ? [{ label: 'Personas con acceso…', fn: () => showShare(f.id) }] : []),
     ...(role === 'view' ? [] : [{ label: 'Renombrar', fn: () => renameFile(f) }]),
     { label: role && role !== 'owner' ? 'Duplicar (copia tuya)' : 'Duplicar', fn: () => duplicateFile(f) },
@@ -4957,6 +5243,8 @@ async function importFiles(list) {
         if (x.frz) f.frz = x.frz;
         if (x.tipos) f.tipos = x.tipos;
         if (x.merges) f.merges = x.merges;
+        if (x.cf && x.cf.length) f.cf = x.cf; // v0.2.3
+        if (x.tc) f.tc = x.tc;
         if (x.hn) f.hn = x.hn;
         if (x.hojas && x.hojas.length) {
           f.hojas = x.hojas.map((h, i) => {
@@ -4964,6 +5252,8 @@ async function importFiles(list) {
             if (h.frz) e.frz = h.frz;
             if (h.tipos) e.tipos = h.tipos;
             if (h.merges) e.merges = h.merges;
+            if (h.cf && h.cf.length) e.cf = h.cf; // v0.2.3
+            if (h.tc) e.tc = h.tc;
             big = Math.max(big, e.rows * e.cols);
             return e;
           });
@@ -5352,13 +5642,14 @@ const FB_ICON = {
   bg: fbSvg('<path d="M5 11l7-7 7 7-6.5 6.5a2 2 0 0 1-2.8 0L5 13.8a2 2 0 0 1 0-2.8z"/><path d="M8 3l3 3"/><path d="M20 15s1.5 2 1.5 3a1.5 1.5 0 0 1-3 0c0-1 1.5-3 1.5-3z" fill="currentColor"/>'),
   merge: fbSvg('<rect x="3" y="5" width="18" height="14" rx="1.5"/><path d="M7 12h10M9.5 9.5L7 12l2.5 2.5M14.5 9.5L17 12l-2.5 2.5"/>'),
   clr: fbSvg('<path d="M4 6h12M10 6v12"/><path d="M15 14l6 6M21 14l-6 6"/>'),
+  cf: fbSvg('<rect x="3" y="4" width="18" height="16" rx="1.5"/><rect x="5.5" y="7" width="9" height="3" fill="currentColor" stroke="none"/><rect x="5.5" y="11" width="13" height="3" fill="currentColor" stroke="none" opacity=".55"/><rect x="5.5" y="15" width="5" height="3" fill="currentColor" stroke="none" opacity=".3"/>'), // v0.2.3
 };
 const FB_BTNS = [
   ['brush', FB_ICON.brush, 'Copiar formato (después tocá dónde va)'], '|',
   ['b', '<b>N</b>', 'Negrita'], ['i', '<i style="font-family:Georgia,serif">K</i>', 'Cursiva'], ['u', '<u>S</u>', 'Subrayado'], ['s', '<s>ab</s>', 'Tachado'], '|',
   ['fc', '<span class="fb-c"><b>A</b><i data-bar="fc"></i></span>', 'Color del texto'], ['bg', `<span class="fb-c">${FB_ICON.bg}<i data-bar="bg"></i></span>`, 'Relleno'], '|',
   ['left', '', 'Alinear a la izquierda'], ['center', '', 'Centrar'], ['right', '', 'Alinear a la derecha'], ['wr', '', 'Ajustar texto'], '|',
-  ['bd', '', 'Bordes'], ['merge', FB_ICON.merge, 'Combinar / separar celdas'], '|',
+  ['bd', '', 'Bordes'], ['merge', FB_ICON.merge, 'Combinar / separar celdas'], ['cf', FB_ICON.cf, 'Formato condicional…'], '|',
   ['cur', '$', 'Moneda ($)'], ['pct', '%', 'Porcentaje'], ['mil', '<small>1.000</small>', 'Separador de miles'], ['nf', '<small>123</small>▾', 'Número, fecha o moneda…'],
   ['fs', '<small>Tam.</small>▾', 'Tamaño de letra'], '|',
   ['clr', FB_ICON.clr, 'Borrar el formato'], ['more', '⋯', 'Formato de celda (todo)…'],
@@ -5397,6 +5688,7 @@ function paintFmtBar() {
 const fbPop = document.createElement('div');
 fbPop.className = 'fb-pop'; fbPop.hidden = true; fbPop.setAttribute('role', 'dialog');
 document.body.appendChild(fbPop);
+let fbBtn = null;
 function fbClose() { fbPop.hidden = true; fbPop.dataset.q = ''; }
 function fbOpen(btn, q) {
   if (!fbPop.hidden && fbPop.dataset.q === q) { fbClose(); return; }
@@ -5409,7 +5701,13 @@ function fbOpen(btn, q) {
   else if (q === 'bd') {
     html = `<div class="fb-pop-t">Bordes (línea: ${esc(BD_ST.find(([x]) => x === bdPen.st)[1].toLowerCase())})</div><div class="fm-bd">`
       + BD_WHERE.map(([w, l]) => `<button type="button" class="al-b fm-bw" data-pf="bd" data-v="${w}">${bdIcon(w)}<small>${l}</small></button>`).join('')
-      + '</div><button type="button" class="text-btn fb-pop-more" data-pf="more">Línea y color del borde…</button>';
+      // v0.2.3: línea y color acá mismo; con bordes en lo elegido, los cambian en el momento
+      + '</div><div class="fm-sub">Línea</div><div class="fm-bst">'
+      + BD_ST.map(([x, l]) => `<button type="button" class="fm-o${bdPen.st === x ? ' on' : ''}" data-pf="bds" data-v="${x}" aria-label="${l}"><i style="border-top:${BORDER[x].replace(/^3px/, '4px')} ${bdPen.c}"></i><small>${l}</small></button>`).join('')
+      + '</div><div class="fm-sub">Color de la línea</div><div class="fm-sw">'
+      + BD_COLS.map((c) => `<button type="button" class="sw${bdPen.c === c ? ' on' : ''}" data-pf="bdc" data-v="${c}" style="background:${c}" aria-label="${c}"></button>`).join('')
+      + '</div><p class="fb-pop-n">Si ya hay bordes en lo elegido, tocar otra línea u otro color los cambia.</p>'
+      + '<button type="button" class="text-btn fb-pop-more" data-pf="more">Más formato…</button>';
   } else if (q === 'nf') {
     const cur = st.nf || '';
     html = '<div class="fb-pop-t">Número, fecha o moneda</div><div class="fb-pop-list">'
@@ -5420,7 +5718,7 @@ function fbOpen(btn, q) {
       + FS_OPTS.map((z) => `<button type="button" class="sw${z === cur ? ' on' : ''}" data-pf="fs" data-v="${z}">${z}</button>`).join('') + '</div>';
   } else return;
   fbPop.innerHTML = html;
-  fbPop.dataset.q = q;
+  fbPop.dataset.q = q; fbBtn = btn;
   fbPop.hidden = false;
   const r = btn.getBoundingClientRect();
   const W = Math.min(fbPop.offsetWidth || 300, window.innerWidth - 12);
@@ -5436,6 +5734,12 @@ fbPop.addEventListener('click', (e) => {
   const f = b.dataset.pf; const v = b.dataset.v || '';
   if (f === 'more') { fbClose(); showFmt(); return; }
   if (f === 'bd') { setBorders(v); fbClose(); return; }
+  if (f === 'bds' || f === 'bdc') { // v0.2.3
+    const did = restyleBorders(f === 'bds' ? 'st' : 'c', v);
+    const top = fbPop.scrollTop; fbPop.dataset.q = ''; if (fbBtn) fbOpen(fbBtn, 'bd'); fbPop.scrollTop = top;
+    if (!did) snack('Ahora elegí dónde va el borde (Todos, Exterior…)');
+    return;
+  }
   if (f === 'fc' && rtPend) { const pk = rtPend; rtPend = null; fbClose(); rtApply(pk, 'fc', v || null); return; } // v0.2.1
   if (f === 'fc') setFmt('fc', v, v ? 'Color del texto' : 'Color automático');
   else if (f === 'bg') setFmt('bg', v, v ? 'Relleno' : 'Sin relleno');
@@ -5471,6 +5775,7 @@ if (fmtBar) {
     else if (q === 'pct') nfToggle(NF_PCT, 'Porcentaje');
     else if (q === 'mil') nfToggle(NF_MIL, 'Con separador de miles');
     else if (q === 'clr') clearFormats();
+    else if (q === 'cf') { fbClose(); showCf(); } // v0.2.3
     else if (q === 'more') { fbClose(); showFmt(); } else { commit(); if (isRO()) { roNotice(); return; } fbOpen(b, q); }
   });
 }
@@ -5657,7 +5962,9 @@ function paintFileBar(scroll = false) {
   if (!fileBar) return;
   if (!sheet || !prefOn(FILEBAR_KEY)) { fileBar.hidden = true; return; }
   if (!flFiles.has(sheet.id)) flFiles.set(sheet.id, { n: sheet.name, c: sheet.created || Date.now(), g: !!sheet.g });
-  const list = ordenar(flFiles.entries()); // orden propio de la tira (v0.0.35; sin él, el de creación)
+  const all = ordenar(flFiles.entries()); // orden propio de la tira (v0.0.35; sin él, el de creación)
+  const list = all.filter(([id]) => ocVisible(id)); // v0.2.3: sin las ocultas (la abierta se ve igual, marcada)
+  const nOc = all.length - all.filter(([id]) => !ocIs(id)).length;
   const box = fileBar.querySelector('.fl-tabs'); const left = box ? box.scrollLeft : 0;
   fileBar.hidden = false;
   const seq = fileSeq(list); const fi = seq.indexOf(ixOpen ? '#idx' : sheet.id);
@@ -5665,8 +5972,10 @@ function paintFileBar(scroll = false) {
   fileBar.innerHTML = navBtns(fi <= 0, fi < 0 || fi >= seq.length - 1, 'Planilla anterior', 'Planilla siguiente', 'fl-nav')
     + `<div class="fl-tabs" role="tablist" aria-label="Planillas">${ix}${list.map(([id, x]) => {
     const on = id === sheet.id && !ixOpen; const n = id === sheet.id ? sheet.name : x.n;
-    return `<button class="fl${on ? ' on' : ''}${x.g ? ' g' : ''}" type="button" role="tab" aria-selected="${on}" data-id="${esc(id)}" title="${esc(n)}${x.g ? ' (hoja de Google)' : ''}">${esc(n)}</button>`;
+    const oc = ocIs(id);
+    return `<button class="fl${on ? ' on' : ''}${x.g ? ' g' : ''}${oc ? ' oc' : ''}" type="button" role="tab" aria-selected="${on}" data-id="${esc(id)}" title="${esc(n)}${x.g ? ' (hoja de Google)' : ''}${oc ? ' (oculta: se ve mientras está abierta)' : ''}">${esc(n)}</button>`;
   }).join('')}</div>`
+    + (nOc ? `<button class="fl-oc" type="button" data-act="ocultas" aria-label="${nOc === 1 ? '1 planilla oculta' : `${nOc} planillas ocultas`}: ver y mostrar" title="Planillas ocultas: ver, mostrar u ocultar">${nOc} ${nOc === 1 ? 'oculta' : 'ocultas'}</button>` : '')
     + '<button class="fl-add" type="button" data-act="new" aria-label="Planilla nueva" title="Planilla nueva">+</button>';
   arXAdd('tira'); paintDocks(); // v0.2.2
   const nb = fileBar.querySelector('.fl-tabs');
@@ -5674,7 +5983,7 @@ function paintFileBar(scroll = false) {
   if (scroll) { const on = nb.querySelector('.fl.on'); if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
 }
 // Orden de la tira para las flechas: el Índice (si se ve) y después las planillas (v0.1.1)
-const fileSeq = (list = ordenar(flFiles.entries())) => [...(ixShown() ? ['#idx'] : []), ...list.map(([id]) => id)];
+const fileSeq = (list = ordenar(flFiles.entries())) => [...(ixShown() ? ['#idx'] : []), ...list.filter(([id]) => ocVisible(id)).map(([id]) => id)]; // v0.2.3: sin las ocultas
 async function stepFile(d) {
   if (!sheet) return;
   const seq = fileSeq(); const i = seq.indexOf(ixOpen ? '#idx' : sheet.id) + d;
@@ -5698,6 +6007,7 @@ if (fileBar) {
     if (b.dataset.act === 'idx') { if (!ixOpen) openIndice(); return; } // v0.0.35
     if (b.dataset.act === 'prev' || b.dataset.act === 'next') { stepFile(b.dataset.act === 'next' ? 1 : -1); return; } // v0.1.1
     if (b.dataset.act === 'new') { closeIndice(); newSheetAsk(); return; }
+    if (b.dataset.act === 'ocultas') { showOcultas(); return; } // v0.2.3
     const id = b.dataset.id;
     if (!id) return;
     if (id === sheet.id) { if (ixOpen) closeIndice(); else fileBarMenu(id); return; }
@@ -6450,8 +6760,13 @@ function ordenAplicar(ids, msg) {
 function moveFileTo(id, to) {
   const ids = ordenar([...flFiles.entries()]).map((x) => x[0]);
   const i = ids.indexOf(id);
-  if (i < 0 || i === to) return;
-  ids.splice(i, 1); ids.splice(Math.max(0, Math.min(to, ids.length)), 0, id);
+  if (i < 0) return;
+  // v0.2.3: «to» cuenta solo las pestañas que se ven (las ocultas quedan donde estaban, entre las demás)
+  const vis = ids.filter((x) => ocVisible(x) && x !== id);
+  ids.splice(i, 1);
+  const k = Math.max(0, Math.min(to, vis.length));
+  const at = k < vis.length ? ids.indexOf(vis[k]) : vis.length ? ids.indexOf(vis[vis.length - 1]) + 1 : ids.length;
+  ids.splice(at, 0, id);
   const n = (flFiles.get(id) || {}).n || '';
   ordenAplicar(ids, `«${n}» movida en la tira`);
 }
@@ -6460,6 +6775,69 @@ if (fileBar) {
     long: (el) => fileBarMenu(el.dataset.id),
     drop: (el, from, to) => moveFileTo(el.dataset.id, to),
   });
+}
+
+// ---------- Planillas ocultas en la tira (v0.2.3) ----------
+// Cada planilla se puede ocultar de la tira de arriba (menú de su pestaña, la ventanita de ocultas o la columna
+// «Visibilidad» del Índice). No se borra ni cambia nada de la planilla: sigue en Mis planillas y en el Índice. Las flechas
+// ◀ ▶ la saltean. La abierta se ve igual (marcada, con rayas) mientras esté abierta. Con al menos una oculta, al final de
+// la tira aparece el botón «N ocultas», que abre la ventanita con todas las planillas para mostrar u ocultar.
+// Es de cada dispositivo, como el orden de la tira: planillas-ocultas = [ids].
+function ocGet() { try { const a = JSON.parse(localStorage.getItem('planillas-ocultas')); return Array.isArray(a) ? a : []; } catch { return []; } }
+function ocSet(ids) { try { localStorage.setItem('planillas-ocultas', JSON.stringify([...new Set(ids)])); } catch { /* nada */ } }
+const ocIs = (id) => ocGet().includes(id);
+const ocVisible = (id) => !ocIs(id) || (!!sheet && id === sheet.id && !ixOpen);
+const ocName = (id) => (sheet && id === sheet.id ? sheet.name : (flFiles.get(id) || {}).n || (ixFiles.find((f) => f.id === id) || {}).name || '');
+function ocRepaint() { paintFileBar(); if (ixOpen) ixPaint(); if (ocDlg) drawOcultas(); }
+// Ocultar (true) o mostrar (false) varias; con Deshacer
+function ocApply(ids, hide, msg) {
+  const prev = ocGet();
+  const next = hide ? [...prev, ...ids] : prev.filter((x) => !ids.includes(x));
+  ocSet(next.filter((x) => flFiles.has(x) || ixFiles.some((f) => f.id === x))); // las borradas se limpian
+  ocRepaint();
+  snack(msg, 'Deshacer', () => { ocSet(prev); ocRepaint(); });
+}
+function ocToggle(id) {
+  const n = ocName(id); const hide = !ocIs(id);
+  ocApply([id], hide, hide ? `«${n}» oculta en la tira${sheet && id === sheet.id ? ' (se ve mientras esté abierta)' : ''}` : `«${n}» se ve otra vez en la tira`);
+}
+const ocItem = (f) => ({ label: ocIs(f.id) ? 'Mostrar en la tira de planillas' : 'Ocultar de la tira de planillas', fn: () => ocToggle(f.id) });
+// Ventanita: todas las planillas (las ocultas primero), cada una con Mostrar / Ocultar; tocar el nombre la abre
+let ocDlg = false;
+function showOcultas() {
+  ocDlg = true;
+  openDialog('Planillas ocultas', '<div id="oc-box"></div>', [{ label: 'Listo', primary: true }]);
+  drawOcultas();
+  const box = $('oc-box');
+  box.addEventListener('click', async (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.act === 'todas') { const ids = ocGet().filter((x) => flFiles.has(x)); if (ids.length) ocApply(ids, false, ids.length === 1 ? 'Se ve otra vez la planilla oculta' : `Se ven otra vez las ${ids.length} planillas ocultas`); return; }
+    const id = b.closest('[data-id]') && b.closest('[data-id]').dataset.id;
+    if (!id) return;
+    if (b.dataset.act === 'oc') { ocToggle(id); return; }
+    if (b.dataset.act === 'abrir') {
+      closeDialog();
+      if (ixOpen && sheet && id === sheet.id) { closeIndice(); return; }
+      if (sheet && id === sheet.id) return;
+      const f = await getFile(id);
+      if (!f) { flFiles.delete(id); paintFileBar(); snack('Esa planilla ya no está en este dispositivo'); return; }
+      closeIndice(false); closeMenu();
+      await openFile(f);
+    }
+  });
+}
+function drawOcultas() {
+  const box = $('oc-box');
+  if (!box || !box.isConnected || $('dialog').hidden) { ocDlg = false; return; }
+  const all = ordenar(flFiles.entries());
+  const oc = all.filter(([id]) => ocIs(id)); const vis = all.filter(([id]) => !ocIs(id));
+  const row = ([id], hidden) => `<div class="oc-row${hidden ? ' oc-on' : ''}" data-id="${esc(id)}">`
+    + `<button type="button" class="oc-n" data-act="abrir" title="Abrir">${esc(ocName(id))}${sheet && id === sheet.id ? ' <small>(abierta)</small>' : ''}</button>`
+    + `<button type="button" class="text-btn oc-b" data-act="oc">${hidden ? 'Mostrar' : 'Ocultar'}</button></div>`;
+  box.innerHTML = `<p class="oc-t">${oc.length ? `${oc.length === 1 ? '1 planilla oculta' : `${oc.length} planillas ocultas`} en la tira de arriba. Siguen en Mis planillas y en el Índice; no se borra nada.` : 'No hay planillas ocultas.'}</p>`
+    + (oc.length ? `<div class="oc-sec">Ocultas</div>${oc.map((x) => row(x, true)).join('')}${oc.length > 1 ? '<button type="button" class="text-btn oc-all" data-act="todas">Mostrar todas</button>' : ''}` : '')
+    + (vis.length ? `<div class="oc-sec">En la tira</div>${vis.map((x) => row(x, false)).join('')}` : '');
 }
 
 // ---------- Índice de planillas (v0.0.35) ----------
@@ -6474,7 +6852,7 @@ if (fileBar) {
 const IX_KEY = 'planillas-indice';
 const IX_SHOW_KEY = 'planillas-indice-ver'; // '0' = índice oculto
 const IX_COLS0 = [{ id: 'd', n: 'Descripción' }, { id: 'e', n: 'Etiqueta' }];
-const IX_SYS = { num: 'N.º', name: 'Nombre', link: 'Vínculo', hojas: 'Hojas', created: 'Creación', updated: 'Última modificación', loc: 'Ubicación' };
+const IX_SYS = { num: 'N.º', name: 'Nombre', link: 'Vínculo', hojas: 'Hojas', created: 'Creación', updated: 'Última modificación', loc: 'Ubicación', oc: 'Visibilidad' };
 let ixOpen = false;
 let ixFiles = []; // [{ id, name, created, updated, nh, loc, ro, g }]
 let ixSort = null; // { k: clave del sistema o 'u:<col>', dir: 1 | -1 } (solo la vista)
@@ -6509,10 +6887,10 @@ const ixFold = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').t
 function ixRows() {
   const d = ixData();
   const pos = new Map(ordenar(ixFiles.map((f) => [f.id, { c: f.created }])).map((x, i) => [x[0], i]));
-  let rows = ixFiles.map((f) => ({ ...f, num: pos.get(f.id) + 1, u: d.v[f.id] || {} }));
+  let rows = ixFiles.map((f) => ({ ...f, num: pos.get(f.id) + 1, u: d.v[f.id] || {}, oc: ocIs(f.id) ? 'Oculta' : '' })); // v0.2.3: oc
   rows.sort((a, b) => a.num - b.num);
   const q = ixFold($('ix-q').value.trim());
-  if (q) rows = rows.filter((r) => ixFold([r.name, r.loc, r.nh > 1 ? `${r.nh} hojas` : '', fechaHora(r.created), fechaHora(r.updated), ...d.cols.map((c) => r.u[c.id] || '')].join(' ')).includes(q));
+  if (q) rows = rows.filter((r) => ixFold([r.name, r.loc, r.oc, r.nh > 1 ? `${r.nh} hojas` : '', fechaHora(r.created), fechaHora(r.updated), ...d.cols.map((c) => r.u[c.id] || '')].join(' ')).includes(q));
   if (ixSort) {
     const { k, dir } = ixSort;
     const key = (r) => (k.startsWith('u:') ? r.u[k.slice(2)] || '' : k === 'hojas' ? r.nh : r[k]);
@@ -6532,7 +6910,7 @@ function ixPaint() {
   const th = (k, t, cls = '') => `<th class="ix-s${cls}" data-sort="${k}" title="Tocar para ordenar la tabla por «${esc(t)}»">${esc(t)}${arrow(k)}</th>`;
   const head = '<tr><th class="ix-h" aria-label="Arrastrar para cambiar el orden"></th>'
     + th('num', IX_SYS.num, ' ix-n') + th('name', IX_SYS.name) + `<th>${IX_SYS.link}</th>` + th('hojas', IX_SYS.hojas)
-    + th('created', IX_SYS.created) + th('updated', IX_SYS.updated) + th('loc', IX_SYS.loc)
+    + th('created', IX_SYS.created) + th('updated', IX_SYS.updated) + th('loc', IX_SYS.loc) + th('oc', IX_SYS.oc)
     + cols.map((c) => `<th class="ix-u" data-col="${esc(c.id)}" title="Tocar: ordenar, renombrar o borrar la columna">${esc(c.n)}${arrow(`u:${c.id}`)}</th>`).join('')
     + '<th class="ix-add"><button class="ix-addc" type="button" data-act="addcol" aria-label="Agregar una columna" title="Agregar una columna">+</button></th></tr>';
   const drag = !ixSort && !filtered;
@@ -6546,6 +6924,8 @@ function ixPaint() {
       + `<td class="ix-c">${r.nh > 1 ? `${r.nh} Hojas` : ''}</td>`
       + `<td class="ix-f">${esc(fechaHora(r.created))}</td><td class="ix-f">${esc(fechaHora(r.updated))}</td>`
       + `<td class="ix-loc">${esc(r.loc)}</td>`
+      // v0.2.3: «–» = se ve en la tira (lo de siempre); tocar alterna con «Oculta»
+      + `<td class="ix-oc"><button class="ix-ocb${r.oc ? ' on' : ''}" type="button" data-act="oc" title="${r.oc ? 'Oculta en la tira: tocar para mostrarla' : 'Se ve en la tira: tocar para ocultarla'}" aria-label="${r.oc ? 'Oculta: mostrar' : 'Visible: ocultar'}">${r.oc ? 'Oculta' : '–'}</button></td>`
       + cols.map((c) => `<td class="ix-u"><input class="ix-in" data-col="${esc(c.id)}" value="${esc(r.u[c.id] || '')}" aria-label="${esc(c.n)}" autocomplete="off" enterkeyhint="done"></td>`).join('')
       + '<td></td></tr>';
   }).join('');
@@ -6644,6 +7024,7 @@ ixEl.addEventListener('click', async (e) => {
     await openFile(f);
     return;
   }
+  if (act === 'oc') { ocToggle(b.closest('tr').dataset.id); return; } // v0.2.3
   if (act === 'addcol') { ixAddCol(); return; }
   if (act === 'usar') { ixUseOrder(); return; }
   if (act === 'quitar') { ixSort = null; ixPaint(); return; }
@@ -6709,13 +7090,13 @@ async function ixToSheet() {
   await ixLoad();
   const d = ixData();
   const rows = ordenar(ixFiles.map((f) => [f.id, { c: f.created }])).map((x) => ixFiles.find((f) => f.id === x[0]));
-  const head = [IX_SYS.num, IX_SYS.name, IX_SYS.hojas, IX_SYS.created, IX_SYS.updated, IX_SYS.loc, ...d.cols.map((c) => c.n)];
+  const head = [IX_SYS.num, IX_SYS.name, IX_SYS.hojas, IX_SYS.created, IX_SYS.updated, IX_SYS.loc, IX_SYS.oc, ...d.cols.map((c) => c.n)];
   const now = Date.now();
   const f = blankFile(`Índice de planillas ${fechaHora(now).slice(0, 10)}`);
   head.forEach((t, c) => { f.cells[ref(0, c)] = t; f.styles[ref(0, c)] = { b: 1 }; });
   rows.forEach((r, i) => {
     const u = d.v[r.id] || {};
-    const vals = [String(i + 1), r.name, r.nh > 1 ? `${r.nh} Hojas` : '', fechaHora(r.created), fechaHora(r.updated), r.loc, ...d.cols.map((c) => u[c.id] || '')];
+    const vals = [String(i + 1), r.name, r.nh > 1 ? `${r.nh} Hojas` : '', fechaHora(r.created), fechaHora(r.updated), r.loc, ocIs(r.id) ? 'Oculta' : '–', ...d.cols.map((c) => u[c.id] || '')];
     vals.forEach((v, c) => { if (v !== '') f.cells[ref(i + 1, c)] = v; });
   });
   f.rows = Math.max(f.rows, rows.length + 5); f.cols = Math.max(f.cols, head.length + 1);
@@ -6996,6 +7377,7 @@ $('files-google').addEventListener('pointerdown', () => { if (!isNative) gsLoad(
 function gFileMenu(f) {
   showMenu(f.name, [
     { label: 'Abrir', fn: async () => { hideFiles(); if (!sheet || f.id !== sheet.id) await openFile(await getFile(f.id) || f); } },
+    ocItem(f), // v0.2.3
     { label: 'Abrir en Google Sheets', fn: () => window.open(gUrl(f.g), '_blank') },
     { label: 'Renombrar (solo en la app)', fn: () => renameFile(f) },
     { label: 'Duplicar (copia común de la app)', fn: () => duplicateFile(f) },

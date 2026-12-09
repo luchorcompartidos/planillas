@@ -862,7 +862,13 @@ body.despejado .share-banner { display: none !important; }
 .dialog-actions .text-btn.def { font-weight: 700; }
 /* Color de la pestaña de la hoja: sin elegir, la pestaña toma el color; elegida, una raya del color arriba */
 .hj.tc:not(.on) { background: var(--tc); color: var(--tc-t); }
-.hj.tc.on { border-top-color: var(--tc); box-shadow: inset 0 -3px 0 var(--tc); }
+/* v0.2.3: elegida y con color, sigue con su color y se nota que es la activa (raya oscura arriba, marco blanco, negrita subrayada) */
+.hj.tc.on {
+  background: var(--tc); color: var(--tc-t); font-weight: 700; border-top-color: #1b1b1b;
+  box-shadow: inset 0 0 0 2px #fff, inset 0 0 0 3px #0006;
+  text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 3px;
+}
+.hj.tc:not(.on) { border-top-color: transparent; }
 .tc-sw { display: flex; flex-wrap: wrap; gap: 8px; max-width: 280px; }
 .tc-sw .sw { width: 32px; height: 32px; border-radius: 6px; border: 1px solid #0003; padding: 0; font: 600 14px/1 system-ui, sans-serif; color: var(--texto-2); background: #fff; }
 .tc-sw .sw.on { box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--verde); }
@@ -896,3 +902,60 @@ body.despejado .share-banner { display: none !important; }
 .fzb.vista-b:active { background: rgba(255,255,255,.3); }
 /* La barra de fórmula vacía (con el texto de ayuda) no crece a dos renglones por el botón ▴ */
 .formula.exp:placeholder-shown { white-space: pre; overflow-wrap: normal; }
+
+/* ---------- v0.2.3 ---------- */
+/* Bordes: línea y color también en la ventanita de la barra de formatos */
+.fb-pop .fm-bst { max-width: 300px; }
+.fb-pop .fm-sw { max-width: 300px; }
+.fb-pop-n { font-size: 12px; color: var(--texto-2); margin: 6px 2px 2px; max-width: 300px; }
+/* Planillas ocultas: la abierta (oculta) se ve con rayas; botón «N ocultas» al final de la tira, siempre a la vista */
+.fl.oc { background-image: repeating-linear-gradient(135deg, transparent 0 6px, rgba(255,255,255,.18) 6px 9px); font-style: italic; }
+.fl-oc {
+  flex: none; align-self: center; margin-left: 4px; height: 28px; padding: 0 9px; border: 1px dashed #DDF0E5; border-radius: 14px;
+  background: rgba(255,255,255,.1); color: #fff; font-size: 12.5px; font-weight: 700; white-space: nowrap;
+}
+.fl-oc::before { content: "◌ "; font-weight: 400; }
+.fl-oc:active { background: rgba(255,255,255,.28); }
+#oc-box { min-width: min(330px, 80vw); }
+.oc-t { margin: 0 0 8px; font-size: 13.5px; color: var(--texto-2); }
+.oc-sec { font-size: 12px; font-weight: 700; color: var(--texto-2); margin: 10px 0 4px; text-transform: uppercase; letter-spacing: .03em; }
+.oc-row { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--encab-borde); min-height: 42px; }
+.oc-n { flex: 1; min-width: 0; text-align: left; border: 0; background: transparent; font-size: 15px; color: var(--texto); padding: 8px 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-n small { color: var(--texto-2); }
+.oc-row.oc-on .oc-n { font-style: italic; color: var(--texto-2); }
+.oc-b { flex: none; }
+.oc-all { margin-top: 6px; }
+/* Índice: columna Visibilidad («–» o «Oculta», se alterna tocando) */
+.ix-oc { text-align: center; }
+.ix-ocb { min-width: 64px; height: 30px; border: 1px solid var(--encab-borde); border-radius: 15px; background: #fff; color: var(--texto-2); font-size: 13px; }
+.ix-ocb.on { background: #FFF2CC; border-color: #BF8F00; color: #7F5F00; font-weight: 700; }
+/* Formato condicional: lista de reglas y editor */
+.cf-box { min-width: min(360px, 84vw); max-width: 460px; }
+.cf-n { font-size: 13px !important; color: var(--texto-2); }
+.cf-new { display: block; width: 100%; text-align: left; font-weight: 700; padding: 10px 4px; }
+.cf-row { display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--encab-borde); padding: 6px 0; }
+.cf-row.cf-aqui { background: var(--verde-claro); }
+.cf-chip { flex: none; display: inline-block; width: 48px; height: 26px; border: 1px solid #0002; border-radius: 4px; vertical-align: middle; background: #fff; }
+.cf-chip-t { font: 13px/24px system-ui, sans-serif; text-align: center; color: var(--texto); }
+.cf-txt { flex: 1; min-width: 0; text-align: left; border: 0; background: transparent; padding: 4px 2px; color: var(--texto); }
+.cf-txt b { display: block; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cf-txt small { display: block; font-size: 12px; color: var(--texto-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cf-acts { flex: none; display: flex; gap: 2px; }
+.cf-ib { width: 34px; height: 34px; border: 1px solid var(--encab-borde); border-radius: 6px; background: #fff; color: var(--texto-2); font-size: 13px; }
+.cf-ib:disabled { opacity: .35; }
+.cf-del { color: #C00000; }
+.cf-fin { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; margin-top: 12px; }
+.cf-ok { font-weight: 700; }
+.cf-l { display: block; font-size: 12.5px; color: var(--texto-2); margin: 8px 0 2px; }
+.cf-in { display: block; width: 100%; box-sizing: border-box; margin-top: 3px; height: 38px; border: 1px solid var(--encab-borde); border-radius: 6px; padding: 0 8px; font-size: 15px; background: #fff; color: var(--texto); }
+.cf-usar { font-size: 13px; padding: 4px 2px; }
+.cf-vals { display: flex; align-items: center; gap: 6px; margin: 6px 0 2px; }
+.cf-vals .cf-in { flex: 1; min-width: 0; margin: 0; }
+.cf-vals span { color: var(--texto-2); }
+.cf-p { flex: none; font-size: 14px; display: flex; align-items: center; gap: 3px; }
+.cf-pre { display: flex; flex-wrap: wrap; gap: 6px; }
+.cf-pb { border: 1px solid var(--encab-borde); border-radius: 6px; padding: 6px 8px; font-size: 12.5px; background: #fff; color: var(--texto); text-align: left; }
+.cf-sw { margin-bottom: 2px; }
+.cf-seg { margin-top: 8px; }
+.cf-prev { margin-top: 10px; font-size: 13px; color: var(--texto-2); display: flex; align-items: center; gap: 8px; }
+.cf-err { color: #C00000; font-size: 13px !important; margin: 6px 0 0; }

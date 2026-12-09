@@ -47,12 +47,17 @@ check('Todos: abajo de C3 negro de 1 px', (await css(td(2, 2), 'borderBottom')) 
 check('Todos: la línea de arriba de B2 se dibuja como la de abajo de B1', (await css(td(0, 1), 'borderBottomColor')) === 'rgb(0, 0, 0)', await css(td(0, 1), 'borderBottom'));
 check('Todos: la de la izquierda de B2 es la de la derecha de A2', (await css(td(1, 0), 'borderRightColor')) === 'rgb(0, 0, 0)');
 check('B2 no dibuja arriba ni a la izquierda (sin líneas dobles)', (await css(td(1, 1), 'borderTopWidth')) === '0px' && (await css(td(1, 1), 'borderLeftWidth')) === '0px', `${await css(td(1, 1), 'borderTop')} / ${await css(td(1, 1), 'borderLeft')}`);
-await fmtBtn('bds', 'thick'); await fmtBtn('bdc', '#C00000');
-check('elegir la línea no cambia nada todavía', (await css(td(2, 2), 'borderBottomWidth')) === '1px');
+// v0.2.3: con bordes ya puestos en lo elegido, otra línea u otro color los cambia en el momento (quedan donde están)
+await fmtBtn('bds', 'thick');
+check('v0.2.3: otra línea cambia los bordes que ya hay (abajo de C3 grueso)', (await css(td(2, 2), 'borderBottomWidth')) === '3px', await css(td(2, 2), 'borderBottom'));
+check('v0.2.3: …también la de adentro', (await css(td(1, 1), 'borderRightWidth')) === '3px', await css(td(1, 1), 'borderRight'));
+await fmtBtn('bdc', '#C00000');
+check('v0.2.3: otro color también (abajo de C3 rojo)', (await css(td(2, 2), 'borderBottomColor')) === 'rgb(192, 0, 0)', await css(td(2, 2), 'borderBottom'));
+await fmtBtn('bdw', 'none');
 await fmtBtn('bdw', 'out');
 check('Exterior grueso rojo: derecha de C3', (await css(td(2, 2), 'borderRight')) === '3px solid rgb(192, 0, 0)', await css(td(2, 2), 'borderRight'));
 check('Exterior: arriba de B2 (abajo de B1) rojo', (await css(td(0, 1), 'borderBottom')) === '3px solid rgb(192, 0, 0)', await css(td(0, 1), 'borderBottom'));
-check('Exterior: la de adentro sigue fina y negra', (await css(td(1, 1), 'borderRight')) === '1px solid rgb(0, 0, 0)', await css(td(1, 1), 'borderRight'));
+check('Exterior: adentro, la línea de la grilla', (await css(td(1, 1), 'borderRightWidth')) === '1px' && (await css(td(1, 1), 'borderRightColor')) !== 'rgb(192, 0, 0)', await css(td(1, 1), 'borderRight'));
 await shot('2-exterior');
 await fmtBtn('bdw', 'none');
 check('Ninguno: abajo de B1 vuelve a la línea de la grilla', (await css(td(0, 1), 'borderBottomColor')) !== 'rgb(192, 0, 0)' && (await css(td(0, 1), 'borderBottomWidth')) === '1px', await css(td(0, 1), 'borderBottom'));

@@ -26,17 +26,18 @@ export const stateBytes = (ydoc) => Y.encodeStateAsUpdate(ydoc);
 
 const enc = { cells: (v) => String(v), styles: (v) => JSON.stringify(v), colW: (v) => Number(v), rowH: (v) => Number(v) };
 const dec = { cells: (v) => v, styles: (v) => { try { return JSON.parse(v); } catch { return {}; } }, colW: (v) => v, rowH: (v) => v };
-const JSON_META = new Set(['vista', 'frz', 'tipos', 'merges']);
+const JSON_META = new Set(['vista', 'frz', 'tipos', 'merges', 'cf']);
 const metaVal = (file, k) => (JSON_META.has(k) ? (file[k] == null ? undefined : JSON.stringify(file[k])) : file[k]);
 // frz = { r, c } (cuántas filas y columnas quedan fijas; { r: 0, c: 0 } = «Movilizar», así sacarlo también se sincroniza)
 // tc (v0.2.2): color de la pestaña de la hoja ('#RRGGBB'); las versiones viejas lo ignoran sin borrarlo
-const META = ['name', 'created', 'updated', 'rows', 'cols', 'vista', 'frz', 'tipos', 'merges', 'tc'];
+// cf (v0.2.3): reglas de formato condicional (JSON; [] = ninguna, así sacarlas también se sincroniza); las versiones viejas lo ignoran sin borrarlo
+const META = ['name', 'created', 'updated', 'rows', 'cols', 'vista', 'frz', 'tipos', 'merges', 'tc', 'cf'];
 
 // Varias hojas (v0.0.27, hojas.js): la primera hoja ('0') sigue en los mapas de siempre; cada hoja más (id X) tiene los
 // suyos: 'h:X:cells', 'h:X:styles', 'h:X:colW', 'h:X:rowH' y 'h:X:m' { rows, cols, vista, frz, tipos, merges }. La lista
 // de hojas va en 'hl' { X: JSON { n: nombre, o: orden } } ('0' solo si se le cambió el nombre o el orden). Una hoja
 // borrada sale de 'hl' y se vacían sus mapas (si otro escribía en ella al mismo tiempo, lo suyo queda sin hoja y no se ve).
-const HMETA = ['rows', 'cols', 'vista', 'frz', 'tipos', 'merges', 'tc'];
+const HMETA = ['rows', 'cols', 'vista', 'frz', 'tipos', 'merges', 'tc', 'cf'];
 const mapName = (id, name) => (id === '0' ? name : `h:${id}:${name}`);
 const hojasArr = (f) => (f && Array.isArray(f.hojas) ? f.hojas.filter((h) => h && h.id && h.id !== '0') : []);
 const hl0 = (f) => (f && (f.hn || Number(f.ho)) ? JSON.stringify({ n: f.hn || 'Hoja1', o: Number(f.ho) || 0 }) : undefined);
@@ -156,7 +157,7 @@ export function toFile(ydoc) {
   out.name = m.get('name') || 'Planilla';
   out.created = m.get('created') || Date.now();
   out.updated = m.get('updated') || out.created;
-  jsonMeta(m, out, ['vista', 'frz', 'tipos', 'merges']);
+  jsonMeta(m, out, ['vista', 'frz', 'tipos', 'merges', 'cf']);
   out.tc = m.get('tc') ? String(m.get('tc')) : undefined; // explícito: al mezclar ({ ...f, ...toFile }) un color sacado no vuelve
   sizeOf(m, out);
   const hl = ydoc.getMap('hl');
@@ -173,7 +174,7 @@ export function toFile(ydoc) {
     const h = { id, n: String(x.n || 'Hoja'), o: Number(x.o) || 0 };
     mapsToObj(ydoc, id, h);
     const hm = ydoc.getMap(mapName(id, 'm'));
-    jsonMeta(hm, h, ['vista', 'frz', 'tipos', 'merges']);
+    jsonMeta(hm, h, ['vista', 'frz', 'tipos', 'merges', 'cf']);
     if (hm.get('tc')) h.tc = String(hm.get('tc'));
     sizeOf(hm, h);
     out.hojas.push(h);

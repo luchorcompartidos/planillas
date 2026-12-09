@@ -14,6 +14,7 @@ import { translateFormula, isFormula, makeBook, exportResult, valueText, autoNf,
 import { hojasData, checkName, nextName as nextHojaName, NAME0 } from './hojas.js';
 import { isDateNf, formatNumber } from './formato.js';
 import { runsToChars, charsToRuns } from './texto-rico.js';
+import { cfToExcel, cfFromExcel, cfRangeXlsx, cfRanges } from './condicional.js';
 
 export { toNumber, toDate };
 
@@ -187,7 +188,7 @@ export function lostMessages(lost) {
   add(lost.macros, 'Macros: no se importan.', 'Macros: no se importan.');
   add(lost.images, '1 imagen: no se importa.', '# imágenes: no se importan.');
   add(lost.tables, 'Formato de "tabla" de Excel (franjas y filtros): no se importa; los datos sí.', 'Formato de "tabla" de Excel (franjas y filtros): no se importa; los datos sí.');
-  add(lost.condFormats, 'Formato condicional: no se importa.', 'Formato condicional (# reglas): no se importa.');
+  add(lost.condFormats, 'Formato condicional: 1 regla que la app no maneja (íconos, fechas u otra) no se importó.', 'Formato condicional: # reglas que la app no maneja (íconos, fechas u otras) no se importaron.');
   add(lost.validations, 'Validación de datos: las listas, números y fechas de una columna pasan a ser el tipo del campo (Ficha); el resto no se importa.', 'Validación de datos: las listas, números y fechas de una columna pasan a ser el tipo del campo (Ficha); el resto no se importa.');
   add(lost.notes, '1 comentario: no se importa.', '# comentarios: no se importan.');
   add(lost.notesAny, 'Comentarios: no se importan.', '');
@@ -367,7 +368,17 @@ function readSheet(ws, name, lost) {
   }
   if (merges.length) file.merges = merges;
   try { lost.images += ws.getImages().length; } catch { /* sin imágenes */ }
-  lost.condFormats += (ws.conditionalFormattings || []).length;
+  // Formato condicional (v0.2.3): las reglas que la app entiende se importan; las demás (íconos, fechas…) se avisan
+  const cfs = [];
+  for (const g of ws.conditionalFormattings || []) {
+    const rg = String((g && g.ref) || '').trim().split(/\s+/).filter(Boolean).join(', ');
+    for (const x of (g && g.rules) || []) {
+      let o = null;
+      try { o = rg ? cfFromExcel(x, rg, (f) => translateFormula(f, 'es', readSheets) || '=FALSO') : null; } catch { o = null; }
+      if (o) cfs.push({ ...o, _p: Number(x.priority) || 999 }); else lost.condFormats++;
+    }
+  }
+  if (cfs.length) file.cf = cfs.sort((a, b) => a._p - b._p).map(({ _p, ...o }, i) => ({ id: `x${i + 1}`, ...o }));
   // Validación de datos (v0.0.24): la de una columna (desde la fila 2) pasa a ser el tipo del campo; la que no, se pierde
   const tv = readTipos(ws);
   if (tv.tipos) file.tipos = tv.tipos;
@@ -577,6 +588,18 @@ function writeSheet(ws, file, calc, names) {
     if (!R || (R.r1 === R.r2 && R.c1 === R.c2)) continue;
     try { ws.mergeCellsWithoutStyle(R.r1 + 1, R.c1 + 1, R.r2 + 1, R.c2 + 1); } catch (e) { console.warn('Planillas: combinar', s, e); }
   }
+  // Formato condicional (v0.2.3): cada regla con su rango; la prioridad, el orden de la lista
+  (file.cf || []).forEach((rule, i) => {
+    try {
+      const R = cfRanges(rule.r, Math.max(file.rows || 0, 1), Math.max(file.cols || 0, 1));
+      if (!R || !R.length) return;
+      const first = ref(R[0].r1, R[0].c1);
+      const toEn = (f) => { const en = translateFormula(String(f), 'en', names); return `=${en || 'FALSE'}`; };
+      const abs = R.map((A) => `$${colName(A.c1)}$${A.r1 + 1}:$${colName(A.c2)}$${A.r2 + 1}`);
+      const x = cfToExcel(rule, first, toEn, i + 1, abs);
+      if (x) ws.addConditionalFormatting({ ref: cfRangeXlsx(rule.r, Math.max(file.rows || 0, 1), Math.max(file.cols || 0, 1)), rules: [x] });
+    } catch (e) { console.warn('Planillas: formato condicional', rule, e); }
+  });
   // Color de la pestaña (v0.2.2)
   if (/^#[0-9A-F]{6}$/i.test(file.tc || '')) ws.properties.tabColor = { argb: `FF${file.tc.slice(1).toUpperCase()}` };
   const fz = file.frz || {};

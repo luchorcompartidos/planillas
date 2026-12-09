@@ -148,7 +148,7 @@ let fs1 = await filas();
 check('una fila por planilla, en el orden de la tira', fs1.length === 3 && fs1[0].startsWith('1 · Ventas') && fs1[1].startsWith(`2 · ${nombre0}`), fs1.join(' // '));
 check('«3 Hojas» solo en la de tres hojas', / · 3 Hojas · /.test(fs1[1]) && !/Hojas/.test(fs1[0]), fs1[1]);
 check('fechas de creación y modificación', /\d\d\/\d\d\/\d{4} \d\d:\d\d · \d\d\/\d\d\/\d{4} \d\d:\d\d · Este dispositivo/.test(fs1[0]), fs1[0]);
-check('títulos del sistema y propios', (await page.$$eval('#ix-table thead th', (t) => t.map((x) => x.textContent).join('|'))).includes('N.º|Nombre|Vínculo|Hojas|Creación|Última modificación|Ubicación|Descripción|Etiqueta'));
+check('títulos del sistema y propios', (await page.$$eval('#ix-table thead th', (t) => t.map((x) => x.textContent).join('|'))).includes('N.º|Nombre|Vínculo|Hojas|Creación|Última modificación|Ubicación|Visibilidad|Descripción|Etiqueta'));
 await shot('5-indice');
 // Escribir en Descripción y Etiqueta
 await page.tap('#ix-table tbody tr:nth-child(3) input[data-col="d"]'); await page.keyboard.type('Gastos del mes'); await page.keyboard.press('Enter'); await wait(150);
@@ -189,7 +189,7 @@ const cel = await page.evaluate(async () => {
   const db = await new Promise((ok) => { const r = indexedDB.open('planillas', 1); r.onsuccess = () => ok(r.result); });
   return new Promise((ok) => { const q = db.transaction('files').objectStore('files').get(id); q.onsuccess = () => ok(q.result); });
 });
-check('planilla con el índice (copia editable)', /^Índice de planillas/.test(cel.name) && cel.cells.B1 === 'Nombre' && cel.cells.B2 === 'Gastos' && cel.cells.G2 === 'Gastos del mes' && cel.cells.I1 === 'Prioridad', JSON.stringify(cel.cells).slice(0, 200));
+check('planilla con el índice (copia editable)', /^Índice de planillas/.test(cel.name) && cel.cells.B1 === 'Nombre' && cel.cells.B2 === 'Gastos' && cel.cells.H2 === 'Gastos del mes' && cel.cells.J1 === 'Prioridad' && cel.cells.G1 === 'Visibilidad' && cel.cells.G2 === '–', JSON.stringify(cel.cells).slice(0, 200));
 // Ocultar el índice
 await page.tap('#btn-file-menu'); await wait(200); await menuItem('Configuración'); await wait(200);
 await page.$eval('#aj-ix', (x) => x.click()); await wait(200);

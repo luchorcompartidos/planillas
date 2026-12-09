@@ -9,7 +9,8 @@
 // toWork() pasa de guardado a memoria y toStored() de memoria a guardado. hojasData() (v0.0.28) da todas con su
 // contenido, de cualquiera de los dos (para el .xlsx y las fórmulas con otra hoja).
 // tc (v0.2.2): color de la pestaña ('#RRGGBB'; sin = el de siempre)
-export const HF = ['rows', 'cols', 'cells', 'styles', 'colW', 'rowH', 'frz', 'tipos', 'merges', 'vista', 'view', 'tc'];
+// cf (v0.2.3): reglas de formato condicional de la hoja (condicional.js)
+export const HF = ['rows', 'cols', 'cells', 'styles', 'colW', 'rowH', 'frz', 'tipos', 'merges', 'vista', 'view', 'tc', 'cf'];
 export const H0 = '0';
 export const NAME0 = 'Hoja1';
 export const NAME_MAX = 31; // como Excel
