@@ -979,3 +979,31 @@ body.rep-drag, body.rep-drag * { cursor: grabbing !important; -webkit-user-selec
 .rep th.cd-d { box-shadow: inset -4px 0 0 var(--verde); }
 .rep-ghost { position: fixed; z-index: 60; pointer-events: none; max-width: 70vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 6px 10px; border-radius: 8px; background: var(--verde); color: #fff; font: 600 14px/1.2 system-ui, sans-serif; box-shadow: 0 4px 12px rgba(0,0,0,.3); }
 @media (pointer: coarse) { .rep tbody td, .rep thead th { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; } }
+
+/* ---------- Referencia a otra hoja u otra planilla al armar una fórmula (v0.2.5) ---------- */
+/* Franja arriba de la barra de fórmula: para qué celda se elige, la fórmula con lo recién metido resaltado y los botones */
+.xr-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 8px;
+  background: #E8F0FE; border-bottom: 2px dashed #1A73E8; color: #174EA6; font-size: 13px; line-height: 1.3;
+}
+.xr-bar[hidden] { display: none; }
+.xr-t { flex: 1 1 100%; min-width: 0; display: flex; flex-wrap: wrap; gap: 0 6px; align-items: baseline; }
+.xr-t b { font-weight: 700; }
+.xr-p { color: #3C4043; }
+.xr-h { flex: 1 1 100%; color: #3C4043; font-size: 12px; }
+.xr-f {
+  flex: 1 1 0; min-width: 0; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; color: #202124;
+  background: #fff; border: 1px solid #AECBFA; border-radius: 4px; padding: 3px 6px; overflow-x: auto; white-space: pre;
+  scrollbar-width: none;
+}
+.xr-f::-webkit-scrollbar { display: none; }
+.xr-f mark { background: #FBE7A1; color: inherit; border-radius: 2px; box-shadow: inset 0 -2px 0 #F9AB00; }
+.xr-b { display: inline-flex; gap: 4px; flex: none; align-items: center; }
+.xr-b .text-btn { color: #1A73E8; font-weight: 700; white-space: nowrap; }
+/* La hoja donde se elige: marco punteado alrededor (se nota que la edición sigue en otra celda) */
+body.xr-on .grid-wrap { outline: 3px dashed #1A73E8; outline-offset: -3px; }
+body.xr-on .grid td[data-r] { cursor: crosshair; }
+/* La pestaña de la hoja o planilla de origen (adonde vuelve la fórmula) */
+.hj.xr-o, .fl.xr-o { outline: 2px dashed #1A73E8; outline-offset: -3px; }
+.hj.xr-o::before, .fl.xr-o::before { content: '⮐ '; color: #1A73E8; font-weight: 700; }
+.fl.on.xr-o::before { color: #fff; }

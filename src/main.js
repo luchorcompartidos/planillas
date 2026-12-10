@@ -50,7 +50,7 @@ import {
 import { colName, parseRef, ref, isNum, parseRange, rangeName, dateSerial, serialDate } from './refs.js';
 import {
   makeBook, isFormula, displayValue, valueText, shiftRefs, offsetRefs, FUNCS, FErr, autoNf, dateLook, moveRefs, scopeFor, renameSheetRefs, dropSheetRefs,
-  quoteSheet, transposeRefs,
+  quoteSheet, transposeRefs, quoteFileSheet,
 } from './formulas.js';
 import { fillLine } from './relleno.js';
 import { richHtml, setRun, clearRuns, shiftRuns, allHave } from './texto-rico.js';
@@ -153,10 +153,66 @@ let calc = null; let calcGen = 0; let calcAt = -1; let dLook = null;
 function calcNow() {
   if (!calc || calc.cells !== sheet.cells || calcAt !== calcGen) {
     const list = sheet.hojas ? hojasData(sheet).map((h) => ({ id: h.id, n: h.n, cells: h.data.cells })) : [{ id: H0, n: NAME0, cells: sheet.cells }];
-    calc = makeBook(list).calc(sheet.ha || H0);
+    const book = makeBook(list, xfExt(() => book)); // v0.2.5: con las otras planillas ('[Planilla]Hoja1'!A1)
+    calc = book.calc(sheet.ha || H0);
     calcAt = calcGen; dLook = dateLook(sheet.cells, sheet.styles);
   }
   return calc;
+}
+// ---------- Fórmulas con otra planilla (v0.2.5) ----------
+// ='[Ventas 2026]Hoja1'!B3: la planilla se busca por su nombre (sin importar mayúsculas) entre las del dispositivo
+// (flFiles, la lista de la tira); su contenido se lee de lo guardado (getFile, una vez) y queda en xfData, que se pone al
+// día con cada guardado de esa planilla (también lo que baja de la nube: setStoreWatch). Mientras se lee: #¡REF!
+// «Leyendo…» y, al llegar, se vuelve a calcular. Cada cálculo arma sus «libros» de nuevo (así una cadena A → B → A ve
+// lo último y las referencias circulares entre planillas se detectan como dentro de una).
+const xfData = new Map(); // id → planilla guardada
+const xfLoading = new Set();
+function xfIdOf(name) {
+  const low = String(name).toLowerCase();
+  if (sheet && String(sheet.name).toLowerCase() === low) return sheet.id;
+  let fl = null; try { fl = flFiles; } catch { fl = null; } // (se declara más abajo, con la tira)
+  for (const [id, x] of fl || []) if (String(x.n).toLowerCase() === low) return id;
+  return null;
+}
+function xfExt(cur) {
+  const books = new Map();
+  const ext = (file, name) => {
+    const id = xfIdOf(file);
+    if (!id) return new FErr('#¡REF!', `No hay una planilla «${file}» en este dispositivo`);
+    if (sheet && id === sheet.id) return cur().byName(name);
+    let b = books.get(id);
+    if (!b) {
+      const f = xfData.get(id);
+      if (!f) { xfLoad(id); return new FErr('#¡REF!', `Leyendo la planilla «${file}»…`); }
+      b = makeBook(hojasData(f).map((h) => ({ id: h.id, n: h.n, cells: (h.data && h.data.cells) || {} })), ext);
+      books.set(id, b);
+    }
+    return b.byName(name);
+  };
+  return ext;
+}
+function xfLoad(id) {
+  if (xfLoading.has(id)) return;
+  xfLoading.add(id);
+  getFile(id).then((f) => { xfLoading.delete(id); if (f) { xfData.set(id, f); xfChanged(); } }, () => xfLoading.delete(id));
+}
+// ¿La planilla que se ve usa otras planillas? (para no recalcular de más)
+const xfUses = () => !!sheet && [sheet.cells, ...((sheet.hojas || []).map((h) => h.cells || {}))].some((cs) => Object.values(cs).some((v) => isFormula(v) && v.indexOf('[') >= 0));
+let xfT = 0;
+function xfChanged() {
+  clearTimeout(xfT);
+  xfT = setTimeout(() => {
+    if (!sheet || !xfUses()) return;
+    if (editing) { xfChanged(); return; } // escribiendo: después
+    calcGen++;
+    if (view === 'tabla') { repaintFormulas(); cfAfterEdit(); statSoon(); } else refresh();
+  }, 120);
+}
+// Guardado o borrado de una planilla (store.js): si alguna fórmula la usa, lo nuevo
+function xfStored(file, id) {
+  if (sheet && id === sheet.id) { if (file && xfData.has(id)) xfData.set(id, file); return; } // la que se ve: para después
+  if (!file) { if (xfData.delete(id)) xfChanged(); return; }
+  if (xfData.has(id)) { xfData.set(id, file); xfChanged(); } else if (xfUses()) xfChanged(); // nombre nuevo: puede empezar a coincidir
 }
 // Nombre de la hoja que se ve y fórmulas de las demás hojas (v0.0.28: insertar/borrar, mover, renombrar, borrar hoja)
 const hojaName = () => (sheet && sheet.hojas ? (hojasOf(sheet).find((h) => h.id === sheet.ha) || {}).n : null) || NAME0;
@@ -1203,7 +1259,7 @@ function paintSelection() {
     for (let c = R.c1; c <= R.c2; c++) headCell(c)?.classList.add('on-r');
   }
   const td = cellEl(sel.r, sel.c);
-  if (td) { td.classList.add('sel'); td.classList.toggle('editing', editing); }
+  if (td) { td.classList.add('sel'); td.classList.toggle('editing', editing && !xr); }
   headCell(sel.c)?.classList.add('on');
   rowEl(sel.r)?.cells[0]?.classList.add('on');
   if (document.activeElement !== nameBox) nameBox.value = multiSel() ? multiName() : isRange() ? rectName(R) : ref(sel.r, sel.c);
@@ -1336,6 +1392,7 @@ function startEdit(initial, where = 'cell') {
   paintEdActs();
 }
 function liveUpdate() {
+  if (xr) { acSoon(); paintXr(); return; } // eligiendo en otra hoja (v0.2.5): la celda de acá no es la que se escribe
   const td = cellEl(sel.r, sel.c);
   if (td) { td.textContent = formula.value; td.classList.toggle('num', isNum(formula.value)); td.classList.toggle('ml', isMl(formula.value)); td.classList.remove('err'); }
   acSoon(); // asistente de fórmulas (v0.0.34)
@@ -1397,7 +1454,7 @@ function hideEditor() { clearPoint(); acHide(); partOff(); if (!cellEd.hidden) {
 // commit(): 'force' = guardar sin preguntar (✓, Enter, Ctrl+S, formato de una parte); 'soft' = si haría falta preguntar,
 // no hace nada y la edición sigue (al salir de la app, sincronizar, pellizcar); sin modo = pregunta si hace falta.
 const edTyped = () => (isFormula(formula.value) ? formula.value : formula.value.replace(/\n+$/, ''));
-const edGuard = () => editing && original !== '' && edTyped() !== original;
+const edGuard = () => editing && !xr && original !== '' && edTyped() !== original;
 const edActs = $('ed-acts');
 function paintEdActs() {
   if (!edActs) return;
@@ -1448,6 +1505,9 @@ function edApply(p) {
 }
 function commit(mode) {
   if (!editing) return true;
+  // Eligiendo una referencia en otra hoja o planilla (v0.2.5): ✓/Enter guarda en la celda de origen (y vuelve); otra
+  // acción cualquiera deja de elegir (la fórmula queda sin guardar, con «Retomar» en el aviso)
+  if (xr) { if (mode === 'soft') return false; if (mode === 'force') xrDone('save'); else xrAbandon(); return true; }
   if (mode !== 'force' && edGuard()) {
     if (mode === 'soft') return false;
     edAsk();
@@ -1474,6 +1534,7 @@ function commit(mode) {
 }
 function cancel() {
   if (!editing) return;
+  if (xr) { xrDone('cancel'); return; } // v0.2.5
   editing = false;
   hideEditor();
   formula.value = original;
@@ -1484,6 +1545,7 @@ function cancel() {
 let ignoreClick = 0; // después de arrastrar (rango o ancho), el clic que sigue no cuenta
 grid.addEventListener('click', (e) => {
   if (Date.now() < ignoreClick || e.target.closest('.rz')) return;
+  if (xr) { xrHint(); return; } // v0.2.5: eligiendo una referencia, tocar no cambia la celda elegida
   const td = e.target.closest('td[data-r]');
   if (td) {
     const r = +td.dataset.r; const c = +td.dataset.c;
@@ -1514,6 +1576,7 @@ grid.addEventListener('contextmenu', (e) => {
   const cell = e.target.closest('td[data-r], th');
   if (!cell) return;
   e.preventDefault();
+  if (xr) return; // v0.2.5
   if (pt || drag || rz || e.target.closest('.rz')) return; // arrastrando (o armando una fórmula): no hay menú
   if (brush) return; // Copiar formato en curso (v0.0.34): mantener apretado elige el rango de destino
   if (cell.classList.contains('corner') || cell.classList.contains('vsc')) return;
@@ -1534,6 +1597,7 @@ function editKeys(e) {
   if (acKey(e)) return; // lista del asistente de fórmulas abierta (v0.0.34)
   if (nlPc(e)) { e.preventDefault(); insertNl(e.target); return; }
   if (nlTouch(e, e.target)) return; // el salto lo pone el cuadro de texto (y el evento input lo copia)
+  if (xr && (e.key === 'Enter' || e.key === 'Tab')) { e.preventDefault(); xrDone('save'); return; } // v0.2.5
   if (e.key === 'Enter') {
     e.preventDefault(); commit('force'); select(sel.r + 1, sel.c);
     if (isTouch) startEdit(undefined, e.target === formula ? 'formula' : 'cell'); else wrap.focus({ preventScroll: true });
@@ -1543,9 +1607,11 @@ function editKeys(e) {
 const editBlur = () => setTimeout(() => {
   const a = document.activeElement;
   if (fxHold) return; // eligiendo una función de la lista «fx»: la edición sigue
+  if (xr || xrHold) return; // v0.2.5: eligiendo (o por elegir) una referencia en otra hoja o planilla
   if (editing && a !== formula && a !== cellEd) commit();
 }, 0);
 formula.addEventListener('focus', () => {
+  if (xr) { paintEdActs(); return; } // v0.2.5
   if (isRO()) { roNotice(); return; }
   if (!editing) { editing = true; original = getCell(sel.r, sel.c); formula.value = original; paintSelection(); }
   paintEdActs();
@@ -1570,9 +1636,11 @@ $('ed-no').addEventListener('click', () => { if (!editing) return; cancel(); if 
 const POINT_AFTER = /[=(;,+\-*/^&<>:]$/;
 let lastPoint = null; // { el, start, end, txt }: lo último metido (para reemplazarlo)
 let pt = null; // toque o arrastre en curso: { a: { r, c }, mouse?, sx, sy, armedAt, active, timer }
-const pointField = () => { const a = document.activeElement; return editing && (a === formula || a === cellEd) ? a : null; };
+// v0.2.5: eligiendo en otra hoja o planilla, el campo es siempre la barra de fórmula (aunque no tenga el foco: en el
+// celular, así el teclado queda cerrado y se ve más de la hoja)
+const pointField = () => { const a = document.activeElement; return editing && (xr || a === formula || a === cellEd) ? (xr ? formula : a) : null; };
 function canPoint() {
-  if (!editing || isRO()) return false;
+  if (!editing || (xr ? myRole(xr.fid) === 'view' : isRO())) return false;
   const el = pointField();
   if (!el) return false;
   const v = el.value; const at = el.selectionStart ?? v.length;
@@ -1582,7 +1650,7 @@ function canPoint() {
   if ((before.match(/"/g) || []).length % 2) return false; // dentro de un texto entre comillas
   return POINT_AFTER.test(before.replace(/\s+$/, ''));
 }
-const pointable = (td) => !!td && !(+td.dataset.r === sel.r && +td.dataset.c === sel.c) && canPoint();
+const pointable = (td) => !!td && (!!xr || !(+td.dataset.r === sel.r && +td.dataset.c === sel.c)) && canPoint();
 function paintPoint(R) {
   grid.querySelectorAll('td.pt').forEach((x) => x.classList.remove('pt'));
   if (!R) return;
@@ -1593,7 +1661,7 @@ function pointSet(a, b) {
   const el = pointField();
   if (!el) return;
   const R = { r1: Math.min(a.r, b.r), c1: Math.min(a.c, b.c), r2: Math.max(a.r, b.r), c2: Math.max(a.c, b.c) };
-  const txt = rectName(R);
+  const txt = (xr ? xrPrefix() : '') + rectName(R); // v0.2.5: Hoja2!A1 o '[Planilla]Hoja1'!A1
   let v = el.value; let start; let end;
   const at = el.selectionStart ?? v.length;
   if (lastPoint && lastPoint.el === el && lastPoint.end === at && v.slice(lastPoint.start, lastPoint.end) === lastPoint.txt) { start = lastPoint.start; end = lastPoint.end; } else { start = at; end = at; }
@@ -1617,6 +1685,194 @@ function tipPoint() {
 }
 formula.addEventListener('input', tipPoint);
 cellEd.addEventListener('input', tipPoint);
+
+// ---------- Referencia a otra hoja u otra planilla al armar una fórmula (v0.2.5) ----------
+// Escribiendo una fórmula, en un lugar donde va una referencia (después de «=», «(», «;», un operador…), tocar otra
+// pestaña de hoja (abajo) u otra planilla de la tira (arriba) no cierra la edición: se pasa a esa hoja en «modo
+// referencia» (xr) y la celda o el rango que se toque ahí entra en la fórmula como Hoja2!A1 o '[Planilla]Hoja1'!A1 (como
+// Excel). Una franja arriba de la hoja lo acompaña: para qué celda se elige, la fórmula con lo recién metido resaltado y
+// los botones Volver (seguir escribiendo en la celda de origen), ✕ (cancelar) y ✓ (guardar en la celda de origen; en la
+// PC también Enter). La pestaña de origen queda marcada con una raya punteada. Se puede pasar a otra hoja u otra
+// planilla y elegir ahí (lo último metido se reemplaza, como al tocar otra celda); tocar la pestaña de origen = Volver.
+// Mientras tanto la edición vive en la barra de fórmula (editing = true, sin el cuadro de la celda) y la hoja que se ve
+// no se toca. Cualquier otra acción (menús, vistas, buscar una celda…) deja de elegir: la fórmula queda sin guardar y
+// el aviso ofrece «Retomar».
+let xr = null; // { fid, fname, ha, hname, r, c, orig, v, at, lp }
+let xrSnap = null; // la fórmula al apoyar el dedo o el mouse en una pestaña (el campo puede perder el foco antes del clic)
+let xrHold = false; let xrHoldT = 0; let xrBusy = false;
+const xrBar = document.createElement('div');
+xrBar.className = 'xr-bar'; xrBar.id = 'xr-bar'; xrBar.hidden = true; xrBar.setAttribute('role', 'status');
+$('formula-bar').before(xrBar);
+const xrWhere = (x) => `${x.hname ? `«${x.hname}» ` : ''}${ref(x.r, x.c)}`;
+// Lo que va antes de la celda: la hoja (misma planilla) o la planilla y la hoja
+const xrPrefix = () => (sheet.id === xr.fid ? quoteSheet(hojaName(), 'es') : quoteFileSheet(sheet.name, hojaName()));
+function xrKeep() {
+  if (!xr) return;
+  xr.v = formula.value;
+  xr.at = formula.selectionStart ?? formula.value.length;
+  xr.lp = lastPoint && lastPoint.el === formula ? { start: lastPoint.start, end: lastPoint.end, txt: lastPoint.txt } : null;
+}
+function paintXr() {
+  document.body.classList.toggle('xr-on', !!xr);
+  if (!xr) { xrBar.hidden = true; xrBar.innerHTML = ''; return; }
+  const v = formula.value;
+  const lp = lastPoint && lastPoint.el === formula && v.slice(lastPoint.start, lastPoint.end) === lastPoint.txt ? lastPoint : null;
+  const f = lp ? `${esc(v.slice(0, lp.start))}<mark>${esc(lp.txt)}</mark>${esc(v.slice(lp.end))}` : esc(v);
+  const otra = sheet.id !== xr.fid;
+  xrBar.hidden = false;
+  xrBar.innerHTML = `<div class="xr-t"><b>Referencia para ${esc(xrWhere(xr))}</b>${otra ? ` <span class="xr-p">de «${esc(xr.fname)}»</span>` : ''}`
+    + `<span class="xr-h">${canPoint() ? `Tocá una celda de «${esc(hojaName())}»${otra ? ` («${esc(sheet.name)}»)` : ''} (${isTouch ? 'mantené y arrastrá' : 'arrastrá'} para un rango)` : 'Para meter otra celda, escribí antes un operador o «;»'}</span></div>`
+    + `<div class="xr-f" title="La fórmula que se está armando">${f}</div>`
+    + '<div class="xr-b"><button type="button" class="text-btn" data-x="edit" title="Volver a la celda de origen y seguir escribiendo">⮐ Volver</button>'
+    + '<button type="button" class="ed-btn ed-no" data-x="cancel" aria-label="Cancelar la fórmula (Esc)" title="Cancelar (Esc)">✕</button>'
+    + '<button type="button" class="ed-btn ed-ok" data-x="save" aria-label="Guardar la fórmula en la celda de origen" title="Guardar en la celda de origen (Enter)">✓</button></div>';
+}
+xrBar.addEventListener('pointerdown', (e) => { if (e.target.closest('button')) e.preventDefault(); }); // no saca el foco
+xrBar.addEventListener('click', (e) => { const b = e.target.closest('button[data-x]'); if (b && xr) xrDone(b.dataset.x); });
+function xrHint() { if (xr && !canPoint()) snack('Para meter otra celda en la fórmula, escribí antes un operador (+, -, *, /) o «;». O tocá ⮐ Volver.'); }
+// Al apoyar el dedo o el mouse en una pestaña: se anota la fórmula (y la edición no se cierra hasta el clic)
+function xrArm(e) {
+  if (!e.target.closest || !e.target.closest('button') || !editing) return;
+  if (xr) { xrKeep(); return; }
+  const el = pointField();
+  if (!el) return;
+  xrSnap = { ok: canPoint(), v: el.value, at: el.selectionStart ?? el.value.length, t: Date.now() };
+  if (!xrSnap.ok) { xrSnap = null; return; }
+  xrHold = true; clearTimeout(xrHoldT);
+  xrHoldT = setTimeout(xrRelease, 1500);
+}
+// No hubo clic (por ejemplo, se deslizó la tira): lo de siempre al salir del campo
+function xrRelease() {
+  clearTimeout(xrHoldT); xrHold = false; xrSnap = null;
+  const a = document.activeElement;
+  if (editing && !xr && !xrBusy && a !== formula && a !== cellEd) commit();
+}
+for (const bar of [$('hojabar'), $('filebar')]) {
+  if (!bar) continue;
+  bar.addEventListener('pointerdown', xrArm, true);
+  bar.addEventListener('touchstart', xrArm, { passive: true, capture: true });
+}
+const xrArmed = () => !!xr || (!!xrSnap && editing && Date.now() - xrSnap.t < 2500);
+// Clic en una pestaña de hoja: true si lo tomó el modo referencia
+function xrHojaTab(b) {
+  if (!xrArmed()) return false;
+  let h = b.dataset.h || null;
+  if (b.dataset.act === 'prev' || b.dataset.act === 'next') {
+    const list = hojasOf(sheet); const i = list.findIndex((x) => x.id === sheet.ha) + (b.dataset.act === 'next' ? 1 : -1);
+    h = i >= 0 && i < list.length ? list[i].id : null;
+    if (!h) return true;
+  } else if (b.dataset.act) { if (xr) { snack('Estás eligiendo una referencia: tocá ✓, ✕ o ⮐ Volver primero'); return true; } return false; }
+  if (!h) return false;
+  if (!xr) { if (h === sheet.ha) return false; xrStart({ h }); return true; }
+  if (sheet.id === xr.fid && h === xr.ha) { xrDone('edit'); return true; }
+  if (h !== sheet.ha) xrGo({ h });
+  return true;
+}
+// Clic en la tira de planillas
+async function xrFileTab(b) {
+  if (!xrArmed()) return false;
+  let id = b.dataset.id || null;
+  if (b.dataset.act === 'prev' || b.dataset.act === 'next') {
+    const seq = fileSeq().filter((x) => x !== '#idx'); const i = seq.indexOf(sheet.id) + (b.dataset.act === 'next' ? 1 : -1);
+    id = i >= 0 && i < seq.length ? seq[i] : null;
+    if (!id) return true;
+  } else if (b.dataset.act) { if (xr) { snack('Estás eligiendo una referencia: tocá ✓, ✕ o ⮐ Volver primero'); return true; } return false; }
+  if (!id) return false;
+  if (!xr) { if (id === sheet.id) return false; if (flFiles.get(id) && flFiles.get(id).g) { snack('Las hojas de Google todavía no se pueden usar en fórmulas de otra planilla'); return false; } await xrStart({ f: id }); return true; }
+  if (id === xr.fid) { await xrDone('edit'); return true; }
+  if (id !== sheet.id) await xrGo({ f: id });
+  return true;
+}
+// Pasar a la hoja o planilla «go» sin cerrar la fórmula ({ h }: hoja de la planilla que se ve; { f }: otra planilla)
+async function xrNav(go) {
+  if (go.h) { goHoja(go.h); return true; }
+  const f = await getFile(go.f);
+  if (!f) { flFiles.delete(go.f); paintFileBar(); snack('Esa planilla ya no está en este dispositivo'); return false; }
+  xfKeepOpen();
+  closeMenu();
+  await openFile(f);
+  return true;
+}
+// La planilla que se deja de ver queda leída para las fórmulas que la usan (sin esperar a leerla de nuevo)
+function xfKeepOpen() { if (sheet) { xfData.set(sheet.id, toStored(JSON.parse(JSON.stringify(sheet)))); calcGen++; } }
+async function xrStart(go) {
+  const s = xrSnap; clearTimeout(xrHoldT); xrHold = false; xrSnap = null;
+  if (!s || !editing || xrBusy) return;
+  xrBusy = true;
+  try {
+    const x = { fid: sheet.id, fname: sheet.name, ha: sheet.ha || H0, hname: sheet.hojas || multiOn() ? hojaName() : '', r: sel.r, c: sel.c, orig: original, v: s.v, at: s.at, lp: null };
+    cancel(); // la celda de origen queda como estaba mientras se elige (nada se guarda)
+    xr = x;
+    if (!(await xrNav(go))) { xrBusy = false; await xrDone('edit'); return; }
+    xrEnter();
+  } finally { xrBusy = false; }
+}
+async function xrGo(go) {
+  if (!xr || xrBusy) return;
+  xrBusy = true;
+  try {
+    xrKeep();
+    editing = false; hideEditor();
+    if (await xrNav(go)) xrEnter(); else { xrBusy = false; await xrDone('edit'); }
+  } finally { xrBusy = false; }
+}
+// Ya en la hoja de destino: la barra de fórmula sigue con la fórmula, lista para tocar una celda
+function xrEnter() {
+  if (!xr || !sheet) return;
+  if (view !== 'tabla') { view = 'tabla'; applyView(); } // solo para elegir: la vista guardada de la planilla no cambia
+  acHide(); // la lista de funciones taparía las celdas para tocar
+  editing = true; original = xr.orig;
+  formula.value = xr.v;
+  if (!cellEd.hidden) { cellEd.hidden = true; cellEd.value = ''; }
+  const at = Math.min(xr.at, xr.v.length);
+  try { formula.setSelectionRange(at, at); } catch { /* nada */ }
+  lastPoint = xr.lp && formula.value.slice(xr.lp.start, xr.lp.end) === xr.lp.txt ? { el: formula, ...xr.lp } : null;
+  if (!isTouch && !formulaHidden()) { formula.focus({ preventScroll: true }); try { formula.setSelectionRange(at, at); } catch { /* nada */ } }
+  paintSelection(); fitFormula(); paintEdActs(); paintXr();
+  paintHojas(); paintFileBar();
+}
+// Fin: 'save' = guardar en la celda de origen; 'edit' = volver a ella y seguir escribiendo; 'cancel' = volver sin cambios
+async function xrDone(mode, keep = true) {
+  if (!xr || xrBusy) return;
+  xrBusy = true;
+  try {
+    if (keep) xrKeep(); // (al retomar, la fórmula es la que se anotó al dejar de elegir)
+    const x = xr;
+    editing = false; hideEditor();
+    xr = null; paintXr();
+    if (sheet.id !== x.fid) {
+      xfKeepOpen();
+      const f = await getFile(x.fid);
+      if (!f) { snack(`No se encontró la planilla «${x.fname}»: la fórmula no se guardó`); paintFileBar(); return; }
+      closeMenu();
+      await openFile(f);
+    }
+    if ((sheet.ha || H0) !== x.ha && hojasOf(sheet).some((h) => h.id === x.ha)) goHoja(x.ha);
+    if ((sheet.ha || H0) !== x.ha) { snack('La hoja de origen ya no está: la fórmula no se guardó'); return; }
+    if (view !== 'tabla') setView('tabla');
+    select(Math.min(x.r, sheet.rows - 1), Math.min(x.c, sheet.cols - 1));
+    paintHojas(); paintFileBar();
+    if (mode === 'cancel') { snack(`Fórmula cancelada: ${ref(x.r, x.c)} no cambió`); return; }
+    if (isRO()) { roNotice(); return; }
+    editing = true; original = x.orig; formula.value = x.v;
+    if (mode === 'save') { commit('force'); if (!isTouch) wrap.focus({ preventScroll: true }); return; }
+    startEdit(undefined, isTouch ? 'cell' : 'formula');
+    const el = cellEd.hidden ? formula : cellEd; const at = Math.min(x.at, x.v.length);
+    try { el.setSelectionRange(at, at); } catch { /* nada */ }
+    if (x.lp && x.v.slice(x.lp.start, x.lp.end) === x.lp.txt) lastPoint = { el, ...x.lp };
+    liveUpdate();
+  } finally { xrBusy = false; }
+}
+// Otra acción en medio: se deja de elegir (la fórmula no se guarda) y el aviso permite retomarla
+function xrAbandon() {
+  if (!xr) return;
+  xrKeep();
+  const x = xr;
+  editing = false; xr = null; hideEditor(); paintXr();
+  formula.value = getCell(sel.r, sel.c);
+  paintSelection(); paintHojas(); paintFileBar();
+  snack(`La fórmula de ${xrWhere(x)} quedó sin guardar`, 'Retomar', () => { if (!xr && !editing) { xr = x; xrDone('edit', false); } });
+}
 
 nameBox.addEventListener('focus', () => nameBox.select());
 nameBox.addEventListener('keydown', (e) => {
@@ -5096,7 +5352,7 @@ function paintHojas(scroll = false) {
   hojaBar.className = 'hojabar';
   const hi = list.findIndex((h) => h.id === sheet.ha);
   hojaBar.innerHTML = navBtns(hi <= 0, hi < 0 || hi >= list.length - 1, 'Hoja anterior', 'Hoja siguiente', 'hj-nav')
-    + `<div class="hj-tabs" role="tablist" aria-label="Hojas">${list.map((h) => { const tc = tcOf(h.id); return `<button class="hj${h.id === sheet.ha ? ' on' : ''}${tc ? ' tc' : ''}" type="button" role="tab" aria-selected="${h.id === sheet.ha}" data-h="${esc(h.id)}"${tc ? ` style="--tc:${tc};--tc-t:${tcText(tc)}"` : ''}>${esc(h.n)}</button>`; }).join('')}</div>`
+    + `<div class="hj-tabs" role="tablist" aria-label="Hojas">${list.map((h) => { const tc = tcOf(h.id); return `<button class="hj${h.id === sheet.ha ? ' on' : ''}${tc ? ' tc' : ''}${xr && xr.fid === sheet.id && xr.ha === h.id ? ' xr-o' : ''}" type="button" role="tab" aria-selected="${h.id === sheet.ha}" data-h="${esc(h.id)}"${tc ? ` style="--tc:${tc};--tc-t:${tcText(tc)}"` : ''}>${esc(h.n)}</button>`; }).join('')}</div>`
     + (isRO() ? '' : '<button class="hj-add" type="button" data-act="add" aria-label="Agregar una hoja" title="Agregar una hoja">+</button>');
   arXAdd('hojas'); paintDocks(); // v0.2.2
   if (scroll) { const on = hojaBar.querySelector('.hj.on'); if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
@@ -5338,6 +5594,7 @@ if (hojaBar) {
   hojaBar.addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b || !sheet) return;
+    if (xrHojaTab(b)) return; // v0.2.5: armando una fórmula, tocar otra hoja = elegir ahí la referencia
     if (b.dataset.act === 'add') addHoja();
     else if (b.dataset.act === 'on') setMulti(true);
     else if (b.dataset.act === 'prev' || b.dataset.act === 'next') stepHoja(b.dataset.act === 'next' ? 1 : -1); // v0.1.1
@@ -6155,6 +6412,7 @@ function acScan() {
   if (!el || isRO() || view !== 'tabla') { acHide(); return; }
   const v = el.value; const at = el.selectionStart ?? v.length;
   if (v[0] !== '=' || el.selectionEnd !== at || v === acMuted) { acHide(); return; }
+  if (xr && POINT_AFTER.test(v.slice(0, at).replace(/\s+$/, ''))) { acHide(); return; } // v0.2.5: eligiendo una celda, la lista taparía la hoja
   acMuted = null;
   const before = v.slice(0, at);
   if ((before.match(/"/g) || []).length % 2) { acHide(); return; } // dentro de un texto entre comillas
@@ -6285,6 +6543,7 @@ function fileBarInit(files) {
 }
 setStoreWatch((file, id) => {
   ixSoon(); // índice abierto: se pone al día (v0.0.35)
+  xfStored(file, id); // fórmulas con otra planilla (v0.2.5)
   if (!file) { if (flFiles.delete(id)) fileBarSoon(); return; }
   const cur = flFiles.get(id);
   if (!cur || cur.n !== file.name) { flFiles.set(id, { n: file.name, c: (cur && cur.c) || file.created || Date.now(), g: !!file.g }); fileBarSoon(); }
@@ -6304,7 +6563,7 @@ function paintFileBar(scroll = false) {
     + `<div class="fl-tabs" role="tablist" aria-label="Planillas">${ix}${list.map(([id, x]) => {
     const on = id === sheet.id && !ixOpen; const n = id === sheet.id ? sheet.name : x.n;
     const oc = ocIs(id);
-    return `<button class="fl${on ? ' on' : ''}${x.g ? ' g' : ''}${oc ? ' oc' : ''}" type="button" role="tab" aria-selected="${on}" data-id="${esc(id)}" title="${esc(n)}${x.g ? ' (hoja de Google)' : ''}${oc ? ' (oculta: se ve mientras está abierta)' : ''}">${esc(n)}</button>`;
+    return `<button class="fl${on ? ' on' : ''}${x.g ? ' g' : ''}${oc ? ' oc' : ''}${xr && xr.fid === id && sheet.id !== xr.fid ? ' xr-o' : ''}" type="button" role="tab" aria-selected="${on}" data-id="${esc(id)}" title="${esc(n)}${x.g ? ' (hoja de Google)' : ''}${oc ? ' (oculta: se ve mientras está abierta)' : ''}">${esc(n)}</button>`;
   }).join('')}</div>`
     + (nOc ? `<button class="fl-oc" type="button" data-act="ocultas" aria-label="${nOc === 1 ? '1 planilla oculta' : `${nOc} planillas ocultas`}: ver y mostrar" title="Planillas ocultas: ver, mostrar u ocultar">${nOc} ${nOc === 1 ? 'oculta' : 'ocultas'}</button>` : '')
     + '<button class="fl-add" type="button" data-act="new" aria-label="Planilla nueva" title="Planilla nueva">+</button>';
@@ -6335,6 +6594,7 @@ if (fileBar) {
   fileBar.addEventListener('click', async (e) => {
     const b = e.target.closest('button');
     if (!b || !sheet) return;
+    if (await xrFileTab(b)) return; // v0.2.5: armando una fórmula, tocar otra planilla = elegir ahí la referencia
     if (b.dataset.act === 'idx') { if (!ixOpen) openIndice(); return; } // v0.0.35
     if (b.dataset.act === 'prev' || b.dataset.act === 'next') { stepFile(b.dataset.act === 'next' ? 1 : -1); return; } // v0.1.1
     if (b.dataset.act === 'new') { closeIndice(); newSheetAsk(); return; }
@@ -6580,7 +6840,7 @@ function partText(v, raw) {
 }
 function partCheck() {
   const el = document.activeElement;
-  if (!sheet || !editing || (el !== formula && el !== cellEd) || !isFormula(el.value)) { partOff(); return; }
+  if (!sheet || !editing || xr || (el !== formula && el !== cellEd) || !isFormula(el.value)) { partOff(); return; }
   const a = el.selectionStart; const z = el.selectionEnd;
   if (a == null || z == null || z <= a) { partOff(); return; }
   const sel0 = el.value.slice(a, z);

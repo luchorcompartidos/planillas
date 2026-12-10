@@ -82,6 +82,9 @@ const lookupFn = (name) => { const u = fold(name).replace(/^_XLFN\./, ''); retur
 const ERR_LIT = /^#(¡?REF!|¡?VALOR!|VALUE!|¿?NOMBRE\?|NAME\?|¡?DIV\/0!|¡?NUM!|N\/[AD]|¡?NULO!|NULL!)/i;
 const ID = /^\$?[A-Za-z_À-ſ][A-Za-z0-9_.À-ſ$]*/;
 const REF_RE = /^(\$?)([A-Za-z]{1,3})(\$?)(\d{1,7})$/;
+// Referencia a otra planilla (v0.2.5): el token «sheet» lleva f (planilla) y sn (hoja); su n empieza con XF, así nunca
+// coincide con una hoja de la misma planilla (renombrar, borrar, insertar filas no la tocan) y no viaja al .xlsx.
+const XF = '\u0001';
 // lang 'es': «;» separa argumentos (y «,» que no está entre dígitos); coma o punto decimal. 'en': «,» separa; punto decimal.
 function tokenize(src, lang) {
   const t = []; let i = 0;
@@ -107,7 +110,11 @@ function tokenize(src, lang) {
         n += src[j]; j++;
       }
       if (src[j + 1] !== '!') throw new FErr(E.ERROR, 'Después del nombre de la hoja entre comillas va «!» (ej. \'Mi hoja\'!A1)');
-      push('sheet', src.slice(i, j + 2), { n }); i = j + 2; continue;
+      const fm = /^\[([^\]]+)\](.+)$/.exec(n); // v0.2.5: '[Otra planilla]Hoja1'!A1
+      push('sheet', src.slice(i, j + 2), fm ? { n: XF + n, f: fm[1], sn: fm[2] } : { n }); i = j + 2; continue;
+    }
+    if (ch === '[' && (m = /^\[([^\]'!]+)\]([A-Za-z_À-ſ][A-Za-z0-9_.À-ſ]*)!/.exec(rest))) { // v0.2.5: [Planilla]Hoja1!A1
+      push('sheet', m[0], { n: `${XF}[${m[1]}]${m[2]}`, f: m[1], sn: m[2] }); i += m[0].length; continue;
     }
     if ((m = ERR_LIT.exec(rest))) { push('err', m[0], { v: ERR_ES[m[0].toUpperCase()] || m[0].toUpperCase().replace(/^#(?=REF|VALOR|DIV|NUM|NULO)/, '#¡').replace(/^#(?=NOMBRE)/, '#¿') }); i += m[0].length; continue; }
     if ((m = /^(\$?)(\d{1,7}):(\$?)(\d{1,7})(?![\d.,A-Za-z])/.exec(rest))) { push('rows', m[0], { a: { r: +m[2] - 1, ra: !!m[1] }, b: { r: +m[4] - 1, ra: !!m[3] } }); i += m[0].length; continue; }
@@ -159,7 +166,7 @@ function parseTokens(tokens) {
       const y = peek();
       if (!y || (y.type !== 'ref' && y.type !== 'rows' && y.type !== 'cols')) fail(`Después de «${x.text}» va una celda o un rango (ej. ${x.text}A1)`);
       const node = primary();
-      return { ...node, sh: x.n };
+      return x.f != null ? { ...node, sh: x.sn, fl: x.f } : { ...node, sh: x.n };
     }
     if (x.type === 'name') return { t: 'x', v: new FErr(E.NOMBRE, `No se reconoce «${x.text}» (¿faltan las comillas de un texto?)`) };
     if (x.type === 'rows') return { t: 'rng', r1: Math.min(x.a.r, x.b.r), r2: Math.max(x.a.r, x.b.r), c1: 0, c2: Infinity };
@@ -700,9 +707,14 @@ export function makeCalc(cells, book = null) {
     };
   }
   // Otra hoja (v0.0.28): su celda o su rango, sin «warmUp» (podría pasar por una fórmula de acá que se está calculando)
-  const far = (name, fn) => { const k = book && book(name); return k ? fn(k) : new FErr(E.REF, `No hay una hoja «${name}»`); };
+  // v0.2.5: file = otra planilla; book puede devolver un FErr (por ejemplo, «no está en este dispositivo»)
+  const far = (name, fn, file = null) => {
+    const k = book && book(name, file);
+    if (k instanceof FErr) return k;
+    return k ? fn(k) : new FErr(E.REF, file != null ? `No hay una hoja «${name}» en la planilla «${file}»` : `No hay una hoja «${name}»`);
+  };
   function ev(n) {
-    if (n.sh != null && (n.t === 'ref' || n.t === 'rng')) return far(n.sh, (k) => (n.t === 'ref' ? k._cell(n.r, n.c) : k._range(n)));
+    if (n.sh != null && (n.t === 'ref' || n.t === 'rng')) return far(n.sh, (k) => (n.t === 'ref' ? k._cell(n.r, n.c) : k._range(n)), n.fl);
     switch (n.t) {
       case 'n': case 's': case 'b': return n.v;
       case 'e': return new FErr(n.v);
@@ -748,7 +760,7 @@ export function makeCalc(cells, book = null) {
         }
         // En las condicionales y las búsquedas, una celda sola (A1) cuenta como rango de 1 × 1 (como en Excel)
         const one = (x) => ({ r1: x.r, r2: x.r, c1: x.c, c2: x.c });
-        const args = n.f.rg ? n.args.map((x) => (x.t !== 'ref' ? ev(x) : x.sh != null ? far(x.sh, (k) => k._range(one(x))) : range(one(x)))) : n.args.map(ev);
+        const args = n.f.rg ? n.args.map((x) => (x.t !== 'ref' ? ev(x) : x.sh != null ? far(x.sh, (k) => k._range(one(x)), x.fl) : range(one(x)))) : n.args.map(ev);
         return IMPL[name](args);
       }
       default: return new FErr(E.ERROR, 'La fórmula está mal escrita');
@@ -814,10 +826,14 @@ export function makeCalc(cells, book = null) {
 
 // Libro (v0.0.28): una calculadora por hoja, que se ven entre sí por el nombre. list = [{ id, n, cells }] (hojas.js:
 // hojasData). La de cada hoja se arma al pedirla. Devuelve { calc(id), byName(nombre) }.
-export function makeBook(list) {
+// ext(planilla, hoja) (v0.2.5): la calculadora de una hoja de otra planilla, null o un FErr (ver main.js: xfExt).
+export function makeBook(list, ext = null) {
   const made = new Map();
   const low = new Map(list.map((h) => [String(h.n).toLowerCase(), h]));
-  const byName = (name) => { const h = low.get(String(name).toLowerCase()); return h ? calcOf(h) : null; };
+  const byName = (name, file = null) => {
+    if (file != null) return ext ? ext(file, name) : new FErr(E.REF, `No se puede leer la planilla «${file}» desde acá`);
+    const h = low.get(String(name).toLowerCase()); return h ? calcOf(h) : null;
+  };
   function calcOf(h) { let k = made.get(h.id); if (!k) { k = makeCalc(h.cells || {}, byName); made.set(h.id, k); } return k; }
   return { calc: (id) => { const h = list.find((x) => x.id === id); return h ? calcOf(h) : null; }, byName };
 }
@@ -887,6 +903,8 @@ export function quoteSheet(name, lang = 'es') {
   const odd = REF_RE.test(n) || /^(VERDADERO|FALSO|TRUE|FALSE)$/i.test(n) || /^[RC]\d*$|^R\d*C\d*$/i.test(n);
   return plain.test(n) && !odd ? `${n}!` : `'${n.replace(/'/g, "''")}'!`;
 }
+// Otra planilla (v0.2.5): '[Planilla]Hoja'!, siempre entre comillas simples ('' adentro)
+export const quoteFileSheet = (file, name) => `'${`[${String(file).replace(/[[\]]/g, '')}]${String(name)}`.replace(/'/g, "''")}'!`;
 const sameSheet = (a, b) => a != null && b != null && String(a).toLowerCase() === String(b).toLowerCase();
 
 // Castellano ↔ inglés. to = 'en': para el .xlsx (sin «=»); to = 'es': desde el .xlsx (con «=»).
