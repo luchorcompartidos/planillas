@@ -26,12 +26,13 @@ export const stateBytes = (ydoc) => Y.encodeStateAsUpdate(ydoc);
 
 const enc = { cells: (v) => String(v), styles: (v) => JSON.stringify(v), colW: (v) => Number(v), rowH: (v) => Number(v) };
 const dec = { cells: (v) => v, styles: (v) => { try { return JSON.parse(v); } catch { return {}; } }, colW: (v) => v, rowH: (v) => v };
-const JSON_META = new Set(['vista', 'frz', 'tipos', 'merges', 'cf']);
+const JSON_META = new Set(['vista', 'frz', 'tipos', 'merges', 'cf', 'xl']);
 const metaVal = (file, k) => (JSON_META.has(k) ? (file[k] == null ? undefined : JSON.stringify(file[k])) : file[k]);
 // frz = { r, c } (cuántas filas y columnas quedan fijas; { r: 0, c: 0 } = «Movilizar», así sacarlo también se sincroniza)
 // tc (v0.2.2): color de la pestaña de la hoja ('#RRGGBB'); las versiones viejas lo ignoran sin borrarlo
 // cf (v0.2.3): reglas de formato condicional (JSON; [] = ninguna, así sacarlas también se sincroniza); las versiones viejas lo ignoran sin borrarlo
-const META = ['name', 'created', 'updated', 'rows', 'cols', 'vista', 'frz', 'tipos', 'merges', 'tc', 'cf'];
+// xl (v0.2.6): planillas y hojas que usan sus fórmulas, por id (main.js: xlFix), para que renombrarlas no corte el vínculo
+const META = ['name', 'created', 'updated', 'rows', 'cols', 'vista', 'frz', 'tipos', 'merges', 'tc', 'cf', 'xl'];
 
 // Varias hojas (v0.0.27, hojas.js): la primera hoja ('0') sigue en los mapas de siempre; cada hoja más (id X) tiene los
 // suyos: 'h:X:cells', 'h:X:styles', 'h:X:colW', 'h:X:rowH' y 'h:X:m' { rows, cols, vista, frz, tipos, merges }. La lista
@@ -157,7 +158,7 @@ export function toFile(ydoc) {
   out.name = m.get('name') || 'Planilla';
   out.created = m.get('created') || Date.now();
   out.updated = m.get('updated') || out.created;
-  jsonMeta(m, out, ['vista', 'frz', 'tipos', 'merges', 'cf']);
+  jsonMeta(m, out, ['vista', 'frz', 'tipos', 'merges', 'cf', 'xl']);
   out.tc = m.get('tc') ? String(m.get('tc')) : undefined; // explícito: al mezclar ({ ...f, ...toFile }) un color sacado no vuelve
   sizeOf(m, out);
   const hl = ydoc.getMap('hl');

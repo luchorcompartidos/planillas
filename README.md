@@ -47,3 +47,7 @@ Planillas tipo Excel pensadas primero para el celular: web + Android (Capacitor,
 | v0.2.0 | Editar sin tapar celdas (la barra de fórmula crece), cálculo parcial de lo elegido en una fórmula (y copiado), selección más clara, áreas de la pantalla que se esconden de a una y «Despejar "Visual" de pantalla» |
 | v0.2.1 | Formato en una parte del texto de una celda (negrita, cursiva, subrayado, tachado y color; también en el Reporte y el .xlsx) y botones de acción rápida en la barra de abajo (pegado especial, Brocha, Autosuma…) |
 | v0.2.2 | Supr pregunta Eliminar o Borrar, Mayús + flechas sin mover la pantalla en el otro sentido, varios rangos con Ctrl (el pie los suma juntos), color de las pestañas de hojas, esconder y mostrar cada área desde la pantalla (botón Vista) y arreglo de «Pegar vínculo» desde otra hoja |
+| v0.2.3 | Formato condicional (reglas por hoja, escalas de color y barras de datos; también en el Reporte y el .xlsx), pestaña de color elegida que se nota, bordes que cambian de línea o color, planillas ocultas en la tira |
+| v0.2.4 | Confirmar lo escrito con ✓ (tocar fuera de una celda que tenía algo pregunta Confirmar o Cancelar) y reordenar registros y columnas del Reporte arrastrando |
+| v0.2.5 | Al escribir una fórmula, tocar otra hoja u otra planilla deja elegir ahí la celda o el rango; fórmulas con otra planilla (`'[Planilla]Hoja'!A1`) |
+| v0.2.6 | Las fórmulas con otra planilla siguen andando y se corrigen solas al renombrar la planilla o la hoja; mover celdas arrastrando desde el borde de lo elegido (como Excel y Google Sheets) |

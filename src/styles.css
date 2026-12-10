@@ -1007,3 +1007,22 @@ body.xr-on .grid td[data-r] { cursor: crosshair; }
 .hj.xr-o, .fl.xr-o { outline: 2px dashed #1A73E8; outline-offset: -3px; }
 .hj.xr-o::before, .fl.xr-o::before { content: '⮐ '; color: #1A73E8; font-weight: 700; }
 .fl.on.xr-o::before { color: #fff; }
+/* Mover celdas arrastrando desde el borde de lo elegido (v0.2.6): bandas finas sobre el borde (el centro no se toca) */
+.move-f { position: absolute; z-index: 3; pointer-events: none; }
+.move-f .mv-e { position: absolute; pointer-events: auto; cursor: move; touch-action: none; }
+.move-f .mv-t, .move-f .mv-b { left: -2px; right: -2px; height: 7px; }
+.move-f .mv-l, .move-f .mv-r { top: -2px; bottom: -2px; width: 7px; }
+/* Mayormente adentro de lo elegido: el borde de afuera queda debajo de los encabezados fijos en la fila 1 / columna A */
+.move-f .mv-t { top: -2px; } .move-f .mv-b { bottom: -2px; }
+.move-f .mv-l { left: -2px; } .move-f .mv-r { right: -2px; }
+@media (pointer: coarse) {
+  .move-f .mv-t, .move-f .mv-b { height: 12px; } .move-f .mv-l, .move-f .mv-r { width: 12px; }
+  .move-f .mv-t { top: -4px; } .move-f .mv-b { bottom: -4px; } .move-f .mv-l { left: -4px; } .move-f .mv-r { right: -4px; }
+}
+.move-f.drag .mv-e { background: rgba(30,123,79,.25); }
+.grid td.mv { background-image: linear-gradient(rgba(26,115,232,.12), rgba(26,115,232,.12)) !important;
+  box-shadow: var(--m-t, 0 0 transparent), var(--m-b, 0 0 transparent), var(--m-l, 0 0 transparent), var(--m-r, 0 0 transparent) !important; }
+.grid td.mv.mv-t { --m-t: inset 0 2px 0 #1A73E8; }
+.grid td.mv.mv-b { --m-b: inset 0 -2px 0 #1A73E8; }
+.grid td.mv.mv-l { --m-l: inset 2px 0 0 #1A73E8; }
+.grid td.mv.mv-r { --m-r: inset -2px 0 0 #1A73E8; }

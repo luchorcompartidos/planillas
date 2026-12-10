@@ -1067,6 +1067,20 @@ export function renameSheetRefs(raw, from, to) {
   const out = rebuild(tokens, (t) => { if (t.type === 'sheet' && sameSheet(t.n, from)) { changed = true; return quoteSheet(to); } return null; });
   return changed ? `=${out}` : raw;
 }
+// Otra planilla con otro nombre (v0.2.6): fn(planilla, hoja) → { f, sn } nuevos o null (queda igual); sin cambios devuelve raw
+export function relinkFileRefs(raw, fn) {
+  if (!isFormula(raw) || raw.indexOf('[') < 0) return raw;
+  let tokens;
+  try { tokens = tokenize(raw.slice(1), 'es'); } catch { return raw; }
+  let changed = false;
+  const out = rebuild(tokens, (t) => {
+    if (t.type !== 'sheet' || t.f == null) return null;
+    const x = fn(t.f, t.sn);
+    if (!x || (x.f === t.f && x.sn === t.sn)) return null;
+    changed = true; return quoteFileSheet(x.f, x.sn);
+  });
+  return changed ? `=${out}` : raw;
+}
 // Borrar una hoja (v0.0.28): lo que apuntaba a ella pasa a #¡REF! (como Excel); sin cambios devuelve raw
 export function dropSheetRefs(raw, name) {
   let hit = false;

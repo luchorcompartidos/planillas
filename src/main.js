@@ -50,7 +50,7 @@ import {
 import { colName, parseRef, ref, isNum, parseRange, rangeName, dateSerial, serialDate } from './refs.js';
 import {
   makeBook, isFormula, displayValue, valueText, shiftRefs, offsetRefs, FUNCS, FErr, autoNf, dateLook, moveRefs, scopeFor, renameSheetRefs, dropSheetRefs,
-  quoteSheet, transposeRefs, quoteFileSheet,
+  quoteSheet, transposeRefs, quoteFileSheet, relinkFileRefs,
 } from './formulas.js';
 import { fillLine } from './relleno.js';
 import { richHtml, setRun, clearRuns, shiftRuns, allHave } from './texto-rico.js';
@@ -155,6 +155,7 @@ function calcNow() {
     const list = sheet.hojas ? hojasData(sheet).map((h) => ({ id: h.id, n: h.n, cells: h.data.cells })) : [{ id: H0, n: NAME0, cells: sheet.cells }];
     const book = makeBook(list, xfExt(() => book)); // v0.2.5: con las otras planillas ('[Planilla]Hoja1'!A1)
     calc = book.calc(sheet.ha || H0);
+    if (sheet.xl) xlSoon(); // v0.2.6: ¿cambió el nombre de alguna planilla u hoja vinculada?
     calcAt = calcGen; dLook = dateLook(sheet.cells, sheet.styles);
   }
   return calc;
@@ -167,27 +168,114 @@ function calcNow() {
 // lo último y las referencias circulares entre planillas se detectan como dentro de una).
 const xfData = new Map(); // id → planilla guardada
 const xfLoading = new Set();
-function xfIdOf(name) {
-  const low = String(name).toLowerCase();
-  if (sheet && String(sheet.name).toLowerCase() === low) return sheet.id;
-  let fl = null; try { fl = flFiles; } catch { fl = null; } // (se declara más abajo, con la tira)
-  for (const [id, x] of fl || []) if (String(x.n).toLowerCase() === low) return id;
+// v0.2.6: vínculos que no se cortan al renombrar. Cada planilla anota en sheet.xl las planillas (por id) y sus hojas
+// (por id) que usan sus fórmulas, con el nombre que tenían: { [id planilla]: { n: nombre, a: [nombres de antes],
+// h: { [id hoja]: nombre } } }. Se sincroniza con la planilla (hoja-y.js, meta 'xl'). Al calcular, «[Ventas]Hoja1»
+// se busca primero por lo anotado (así sigue andando aunque la planilla o la hoja tengan otro nombre) y, si no, por el
+// nombre de hoy (y se anota). xlFix (un rato después, sin estar escribiendo) corrige el texto de las fórmulas con los
+// nombres de hoy: renombrar la planilla o la hoja de destino deja la fórmula andando y al día, como Excel.
+const lowS = (x) => String(x == null ? '' : x).toLowerCase();
+const xlOf = () => (sheet && sheet.xl && typeof sheet.xl === 'object' ? sheet.xl : {});
+const xfNow = (id) => { if (sheet && id === sheet.id) return sheet.name; let fl = null; try { fl = flFiles; } catch { fl = null; } const x = fl && fl.get(id); return x ? x.n : null; };
+function xfCurId(name) {
+  const low = lowS(name);
+  if (sheet && lowS(sheet.name) === low) return sheet.id;
+  let fl = null; try { fl = flFiles; } catch { fl = null; }
+  for (const [id, x] of fl || []) if (lowS(x.n) === low) return id;
   return null;
+}
+const xfFileOf = (id) => (sheet && id === sheet.id ? sheet : xfData.get(id) || null);
+function xfIdOf(name) {
+  const low = lowS(name);
+  const xl = Object.entries(xlOf());
+  for (const [id, e] of xl) if (lowS(e.n) === low && xfNow(id) != null) return id; // 1) lo anotado
+  if (sheet && lowS(sheet.name) === low) { xlNote(sheet.id, sheet.name); return sheet.id; } // 2) el nombre de hoy
+  let fl = null; try { fl = flFiles; } catch { fl = null; } // (se declara más abajo, con la tira)
+  for (const [id, x] of fl || []) if (lowS(x.n) === low) { xlNote(id, x.n); return id; }
+  for (const [id, e] of xl) if ((e.a || []).some((a) => lowS(a) === low) && xfNow(id) != null) return id; // 3) un nombre de antes
+  return null;
+}
+// Nombre de hoy de la hoja «name» de la planilla id (por lo anotado; si no, el mismo, y se anota)
+function xfSheetName(id, name, f) {
+  const list = hojasOf(f); const low = lowS(name);
+  const e = xlOf()[id];
+  if (e && e.h) for (const [hid, hn] of Object.entries(e.h)) if (lowS(hn) === low) { const h = list.find((x) => x.id === hid); if (h) return h.n; }
+  const h = list.find((x) => lowS(x.n) === low);
+  if (h) xlNote(id, null, h.id, h.n);
+  return name;
+}
+const xlPend = new Map(); // id → { n, h: { id hoja: nombre } } por anotar
+function xlNote(id, n, hid = null, hn = null) {
+  if (!sheet || id == null) return;
+  const e = xlOf()[id];
+  if (e && (hid == null || (e.h && e.h[hid] != null))) return; // ya anotado
+  const p = xlPend.get(id) || { n: n || xfNow(id), h: {} };
+  if (hid != null) p.h[hid] = hn;
+  xlPend.set(id, p);
+  xlSoon();
+}
+let xlT = 0;
+const xlSoon = () => { clearTimeout(xlT); xlT = setTimeout(xlFix, 400); };
+function xlFix() {
+  if (!sheet || sheet.g) { xlPend.clear(); return; }
+  if (isRO()) { xlPend.clear(); return; } // solo puede ver: no se guarda nada (lo anotado queda en memoria para calcular)
+  if (editing || xr || fd || md) { xlSoon(); return; } // escribiendo, eligiendo o arrastrando: después
+  const xl = JSON.parse(JSON.stringify(xlOf()));
+  let ch = false;
+  for (const [id, p] of xlPend) {
+    const e = xl[id] || (xl[id] = { n: p.n || xfNow(id) || '', a: [], h: {} });
+    if (!xl[id].h) xl[id].h = {};
+    for (const [hid, hn] of Object.entries(p.h)) if (e.h[hid] == null) e.h[hid] = hn;
+    ch = true;
+  }
+  xlPend.clear();
+  // Nombres de hoy: planilla (y sus nombres de antes) → nombre nuevo; hoja anotada → nombre nuevo
+  const fileMap = new Map(); const sheetMap = new Map(); // 'planilla' → nombre; 'planilla\u0000hoja' → { f, sn }
+  for (const [id, e] of Object.entries(xl)) {
+    const now = xfNow(id);
+    if (now == null) continue; // borrada o no está en este dispositivo: queda como está
+    // Un nombre de antes que hoy tiene otra planilla ya no es de esta (la fórmula nueva con ese nombre va a la otra)
+    const olds = [e.n, ...(e.a || [])].filter((x) => x != null && x !== '' && [null, id].includes(xfCurId(x)));
+    if (lowS(e.n) !== lowS(now) || e.n !== now) { e.a = [...new Set([...(e.a || []), e.n].filter(Boolean))].filter((x) => x !== now).slice(-5); e.n = now; ch = true; }
+    for (const o of olds) fileMap.set(lowS(o), now);
+    const f = xfFileOf(id);
+    if (!f) { if (e.h && Object.keys(e.h).length) xfLoad(id); continue; }
+    const list = hojasOf(f);
+    for (const [hid, hn] of Object.entries(e.h || {})) {
+      const h = list.find((x) => x.id === hid);
+      if (!h) continue; // hoja borrada: la fórmula queda en #¡REF!
+      for (const o of olds) sheetMap.set(`${lowS(o)}\u0000${lowS(hn)}`, { f: now, sn: h.n });
+      if (h.n !== hn) { e.h[hid] = h.n; ch = true; }
+    }
+  }
+  const fn = (f, sn) => {
+    const k = `${lowS(f)}\u0000${lowS(sn)}`;
+    if (sheetMap.has(k)) return sheetMap.get(k);
+    if (fileMap.has(lowS(f))) return { f: fileMap.get(lowS(f)), sn };
+    return null;
+  };
+  const ops = fixAllFormulas((v) => relinkFileRefs(v, fn));
+  if (ops.length) ch = true;
+  if (!ch) return;
+  sheet.xl = xl;
+  calcGen++;
+  save();
+  if (ops.length && view === 'tabla') { repaintFormulas(); if (!editing) formula.value = getCell(sel.r, sel.c); }
 }
 function xfExt(cur) {
   const books = new Map();
   const ext = (file, name) => {
     const id = xfIdOf(file);
     if (!id) return new FErr('#¡REF!', `No hay una planilla «${file}» en este dispositivo`);
-    if (sheet && id === sheet.id) return cur().byName(name);
+    if (sheet && id === sheet.id) return cur().byName(xfSheetName(id, name, sheet));
     let b = books.get(id);
+    const f = xfData.get(id);
     if (!b) {
-      const f = xfData.get(id);
       if (!f) { xfLoad(id); return new FErr('#¡REF!', `Leyendo la planilla «${file}»…`); }
       b = makeBook(hojasData(f).map((h) => ({ id: h.id, n: h.n, cells: (h.data && h.data.cells) || {} })), ext);
       books.set(id, b);
     }
-    return b.byName(name);
+    return b.byName(xfSheetName(id, name, f));
   };
   return ext;
 }
@@ -210,6 +298,7 @@ function xfChanged() {
 }
 // Guardado o borrado de una planilla (store.js): si alguna fórmula la usa, lo nuevo
 function xfStored(file, id) {
+  if (sheet && (sheet.xl || xfUses())) xlSoon(); // v0.2.6: ¿otro nombre? las fórmulas se corrigen solas
   if (sheet && id === sheet.id) { if (file && xfData.has(id)) xfData.set(id, file); return; } // la que se ve: para después
   if (!file) { if (xfData.delete(id)) xfChanged(); return; }
   if (xfData.has(id)) { xfData.set(id, file); xfChanged(); } else if (xfUses()) xfChanged(); // nombre nuevo: puede empezar a coincidir
@@ -1569,7 +1658,7 @@ grid.addEventListener('click', (e) => {
 });
 // Escribiendo en una celda inmovilizada, el cuadro la sigue al desplazar (v0.0.15)
 wrap.addEventListener('scroll', () => { if (frzOf().r || frzOf().c) { if (editing && !cellEd.hidden) placeEditor(); placeFill(); } }, { passive: true });
-grid.addEventListener('dblclick', (e) => { if (e.target.closest('td[data-r]') && !editing) startEdit(); });
+grid.addEventListener('dblclick', (e) => { if (Date.now() < ignoreClick) return; if (e.target.closest('td[data-r]') && !editing) startEdit(); }); // v0.2.6: no después de tocar el borde para mover
 // Menú de celda: mantener apretado (celular) o clic derecho (PC), sobre una celda o un encabezado
 let menuAt = 0;
 grid.addEventListener('contextmenu', (e) => {
@@ -2386,9 +2475,9 @@ function usedRect(R) {
   const { mr, mc } = lastUsed();
   return { r1: R.r1, c1: R.c1, r2: Math.max(R.r1, Math.min(R.r2, mr)), c2: Math.max(R.c1, Math.min(R.c2, mc)) };
 }
-function grab(cut) {
+function grab(cut, R0 = null) { // R0 (v0.2.6, mover arrastrando): el rango tal cual, sin recortar lo vacío del final
   commit();
-  const R = usedRect(rect());
+  const R = R0 || usedRect(rect());
   const vals = []; const sty = []; const seen = []; const res = [];
   for (let r = R.r1; r <= R.r2; r++) {
     const vr = []; const sr = []; const wr = []; const rr = [];
@@ -2456,7 +2545,7 @@ function transpose(m, fill) {
   for (let j = 0; j < w; j++) out.push(m.map((row) => (row[j] === undefined ? fill : row[j])));
   return out;
 }
-async function pasteSel(textFromEvent, mode = 'all') {
+async function pasteSel(textFromEvent, mode = 'all', { label: label0 = null } = {}) {
   commit();
   if (isRO()) { roNotice(); return; }
   let text = textFromEvent;
@@ -2497,7 +2586,7 @@ async function pasteSel(textFromEvent, mode = 'all') {
   const withFmt = ['all', 'valfmt', 'formato', 'sinbordes', 'transponer', 'vacias'].includes(mode) && !!sty;
   // Mover dentro de la misma planilla (v0.0.23): las fórmulas que apuntan a lo movido lo siguen (como Excel)
   const mv = cutFrom && cutFrom.id === hkey() ? { src: cutFrom, dr: dest.r1 - cutFrom.r1, dc: dest.c1 - cutFrom.c1 } : null;
-  const label = mode === 'all' ? `Pegado en ${rectName(dest)}` : `${PASTE_TXT[mode]}: pegado en ${rectName(dest)}`;
+  const label = label0 || (mode === 'all' ? `Pegado en ${rectName(dest)}` : `${PASTE_TXT[mode]}: pegado en ${rectName(dest)}`);
   withUndo(`${label}${cutFrom && cutFrom.id !== hkey() ? ` (de otra ${cutFrom.id.split('#')[0] === sheet.id ? 'hoja' : 'planilla'}: el original queda)` : ''}`, () => {
     if (mv) {
       for (const [k, v] of Object.entries(sheet.cells)) {
@@ -2569,6 +2658,7 @@ document.addEventListener('paste', (e) => {
 // Ctrl+R) copia la primera fila/columna del rango en las demás (sin series, como Excel); con una sola fila, la de arriba.
 const fillH = $('fill-h');
 function placeFill() {
+  placeMove(); // borde para mover arrastrando (v0.2.6)
   if (!sheet || view !== 'tabla' || editing || isRO() || fd || (drag && drag.active)) { if (!fd) fillH.hidden = true; return; }
   const R = rect(); const td = cellEl(R.r2, R.c2);
   if (!td) { fillH.hidden = true; return; }
@@ -2685,6 +2775,177 @@ fillH.addEventListener('pointerup', () => {
 fillH.addEventListener('pointercancel', () => { if (fillStop()) paintSelection(); });
 fillH.addEventListener('contextmenu', (e) => e.preventDefault());
 window.addEventListener('resize', () => placeFill());
+
+// ---------- Mover celdas arrastrando desde el borde de lo elegido (v0.2.6) ----------
+// Como Excel y Google Sheets: el borde de lo elegido en la Grilla se agarra y se suelta en otro lado = cortar y pegar
+// (las fórmulas que apuntan a lo movido lo siguen: misma lógica de pasteSel con lo cortado, y un solo Deshacer).
+// PC: el cursor cambia a «mover» sobre el borde; apretar y arrastrar (con Ctrl al soltar: copia, como Excel). Con el
+// dedo: mantener apretado el borde ~0,3 s y arrastrar (si el dedo se mueve antes, desliza la planilla como siempre;
+// un toque sin mover = tocar la celda de abajo). Mientras se arrastra se ve dónde va a caer (marco punteado) y el cuadro
+// de nombre dice «A1:B3 → D5:E7». Si en el destino hay datos (fuera de lo movido), pregunta antes de reemplazarlos.
+// Con varios rangos (Ctrl), filas/columnas enteras que no se ven completas o celdas combinadas en el camino: no aparece.
+const moveF = document.createElement('div');
+moveF.id = 'move-f'; moveF.className = 'move-f'; moveF.hidden = true; moveF.setAttribute('aria-hidden', 'true');
+moveF.innerHTML = ['t', 'b', 'l', 'r'].map((x) => `<div class="mv-e mv-${x}" title="Arrastrar para mover (con Ctrl: copiar)"></div>`).join('');
+wrap.appendChild(moveF);
+let md = null; // { R, off: { r, c }, x0, y0, x, y, sx, sy, touch, armed, timer, to: { r1, c1, r2, c2 } | null, raf, copy }
+function placeMove() {
+  if (!sheet || view !== 'tabla' || editing || xr || isRO() || fd || (drag && drag.active) || multiSel() || sheet.g) { if (!md) moveF.hidden = true; return; }
+  if (md) return;
+  const R = rect();
+  const a = cellEl(R.r1, R.c1); const z = cellEl(R.r2, R.c2);
+  if (!a || !z) { moveF.hidden = true; return; }
+  const b = wrap.getBoundingClientRect(); const p = a.getBoundingClientRect(); const q = z.getBoundingClientRect();
+  const ox = -b.left - wrap.clientLeft + wrap.scrollLeft; const oy = -b.top - wrap.clientTop + wrap.scrollTop;
+  moveF.style.left = `${p.left + ox}px`; moveF.style.top = `${p.top + oy}px`;
+  moveF.style.width = `${Math.max(0, q.right - p.left)}px`; moveF.style.height = `${Math.max(0, q.bottom - p.top)}px`;
+  moveF.hidden = false;
+}
+const mvSize = (R) => ({ h: R.r2 - R.r1, w: R.c2 - R.c1 });
+function moveTrack() {
+  const hit = cellAt(md.x, md.y);
+  if (!hit) return;
+  const { h, w } = mvSize(md.R);
+  const r1 = Math.max(0, Math.min(9999 - h, hit.r - md.off.r)); const c1 = Math.max(0, Math.min(701 - w, hit.c - md.off.c));
+  const to = { r1, c1, r2: r1 + h, c2: c1 + w };
+  if (md.to && md.to.r1 === to.r1 && md.to.c1 === to.c1) return;
+  md.to = to;
+  paintMovePreview();
+}
+function paintMovePreview() {
+  grid.querySelectorAll('td.mv').forEach((x) => x.classList.remove('mv', 'mv-t', 'mv-b', 'mv-l', 'mv-r'));
+  if (!md || !md.to) return;
+  const T = md.to;
+  const rows = vRowEls ? [...vRowEls.keys()].filter((r) => r >= T.r1 && r <= T.r2) : null;
+  for (let i = rows ? 0 : T.r1; rows ? i < rows.length : i <= T.r2; i++) {
+    const r = rows ? rows[i] : i;
+    for (let c = T.c1; c <= T.c2; c++) {
+      const el = cellEl(r, c);
+      if (!el) continue;
+      el.classList.add('mv');
+      if (r === T.r1) el.classList.add('mv-t');
+      if (r === T.r2) el.classList.add('mv-b');
+      if (c === T.c1) el.classList.add('mv-l');
+      if (c === T.c2) el.classList.add('mv-r');
+    }
+  }
+  const same = T.r1 === md.R.r1 && T.c1 === md.R.c1;
+  nameBox.value = same ? rectName(md.R) : `${rectName(md.R)} → ${rectName(T)}`;
+}
+function moveScroll() {
+  if (!md) return;
+  const b = wrap.getBoundingClientRect(); const E = 36;
+  let dx = 0; let dy = 0;
+  if (md.y > b.bottom - E) dy = Math.min(E, md.y - (b.bottom - E)) / 2;
+  else if (md.y < b.top + grid.tHead.offsetHeight + E / 2) dy = -Math.min(E, b.top + grid.tHead.offsetHeight + E / 2 - md.y) / 2;
+  if (md.x > b.right - E) dx = Math.min(E, md.x - (b.right - E)) / 2;
+  else if (md.x < b.left + E * 1.5) dx = -Math.min(E, b.left + E * 1.5 - md.x) / 2;
+  if (dx) wrap.scrollLeft += dx;
+  if (dy) wrap.scrollTop += dy;
+  if (dx || dy) moveTrack();
+  md.raf = requestAnimationFrame(moveScroll);
+}
+function moveStop() {
+  if (!md) return null;
+  const x = md; md = null;
+  if (x.raf) cancelAnimationFrame(x.raf);
+  if (x.timer) clearTimeout(x.timer);
+  moveF.classList.remove('drag');
+  grid.querySelectorAll('td.mv').forEach((el) => el.classList.remove('mv', 'mv-t', 'mv-b', 'mv-l', 'mv-r'));
+  if (x.armed) ignoreClick = Date.now() + (x.touch ? 450 : 250);
+  return x;
+}
+// ¿Lo que cae en el destino (fuera de lo que se mueve) tiene datos? (para preguntar antes de reemplazar, como Excel)
+function moveDestUsed(R, T, copy) {
+  for (let r = T.r1; r <= T.r2; r++) for (let c = T.c1; c <= T.c2; c++) if ((copy || !inRect(r, c, R)) && getCell(r, c) !== '') return true;
+  return false;
+}
+// Mueve (o copia) el rango R a T (mismo tamaño): lo cortado y pegado de siempre, sin tocar el portapapeles
+async function moveCells(R, T, copy = false) {
+  if (isRO()) { roNotice(); return false; }
+  if (T.r1 === R.r1 && T.c1 === R.c1) return false;
+  if (mergesOf().some((M) => overlaps(M, R) || overlaps(M, T))) { snack('No se puede mover arrastrando con celdas combinadas en el medio (usá Cortar y Pegar)'); paintSelection(); return false; }
+  if (moveDestUsed(R, T, copy)) {
+    const ok = await ask({ title: copy ? 'Copiar celdas' : 'Mover celdas', text: `Ya hay datos en ${rectName(T)}. ¿Reemplazarlos?`, ok: 'Reemplazar' });
+    if (!ok) { paintSelection(); return false; }
+  }
+  const keep = clip;
+  grab(!copy, R);
+  const txt = clip.text;
+  select(T.r1, T.c1, { scroll: false });
+  await pasteSel(txt, 'all', { label: `${copy ? 'Copiado' : 'Movido'} ${rectName(R)} → ${rectName(T)}` });
+  clip = keep; // lo copiado o cortado antes de arrastrar sigue para Pegar
+  selectRect(T.r1, T.c1, T.r2, T.c2);
+  return true;
+}
+function moveArm() {
+  if (!md || md.armed) return;
+  md.armed = true;
+  moveF.classList.add('drag');
+  if (md.touch && navigator.vibrate) { try { navigator.vibrate(15); } catch { /* nada */ } }
+  moveTrack();
+}
+moveF.addEventListener('pointerdown', (e) => {
+  if (!e.target.classList.contains('mv-e')) return;
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  e.preventDefault(); e.stopPropagation();
+  if (isRO()) { roNotice(); return; }
+  const R = rect();
+  // Qué celda de lo elegido se agarró (el borde puede caer apenas afuera): así lo movido sigue al dedo/mouse
+  const hit = cellAt(e.clientX, e.clientY) || { r: R.r1, c: R.c1 };
+  const off = { r: Math.max(0, Math.min(R.r2, hit.r) - R.r1), c: Math.max(0, Math.min(R.c2, hit.c) - R.c1) };
+  try { moveF.setPointerCapture(e.pointerId); } catch { /* nada */ }
+  const touch = e.pointerType !== 'mouse';
+  md = { R, off, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, sx: wrap.scrollLeft, sy: wrap.scrollTop, touch, armed: false, pan: false, timer: 0, to: null, raf: 0, copy: false };
+  if (touch) md.timer = setTimeout(() => { if (md && !md.pan) moveArm(); }, 300);
+});
+moveF.addEventListener('pointermove', (e) => {
+  if (!md) return;
+  md.x = e.clientX; md.y = e.clientY;
+  const dist = Math.hypot(md.x - md.x0, md.y - md.y0);
+  if (dist > (md.maxd || 0)) md.maxd = dist;
+  if (!md.armed) {
+    if (md.touch) { // con el dedo, antes de mantener: desliza la planilla (el borde no la deja deslizar sola)
+      if (md.pan || dist >= 8) { md.pan = true; clearTimeout(md.timer); wrap.scrollLeft = md.sx - (md.x - md.x0); wrap.scrollTop = md.sy - (md.y - md.y0); }
+      return;
+    }
+    if (dist < 5) return;
+    moveArm();
+  }
+  moveTrack();
+  if (!md.raf) md.raf = requestAnimationFrame(moveScroll);
+});
+moveF.addEventListener('pointerup', async (e) => {
+  const x = moveStop();
+  if (!x) return;
+  if (!x.armed) {
+    if (!x.pan) { // un toque sin mover: lo mismo que tocar la celda que hay debajo
+      const els = document.elementsFromPoint ? document.elementsFromPoint(e.clientX, e.clientY) : [];
+      const td = els.map((el) => el && el.closest && el.closest('#grid td[data-r]')).find(Boolean);
+      if (td) td.click();
+    }
+    // Con el dedo, el navegador manda después su propio clic a la celda de abajo: no cuenta (ya se hizo acá)
+    if (x.touch) ignoreClick = Date.now() + 450;
+    placeFill();
+    return;
+  }
+  if (x.touch && (x.maxd || 0) < 10) { // con el dedo, mantener y soltar sin mover: el menú de la celda, como siempre
+    paintSelection();
+    const els = document.elementsFromPoint ? document.elementsFromPoint(e.clientX, e.clientY) : [];
+    const td = els.map((el) => el && el.closest && el.closest('#grid td[data-r]')).find(Boolean);
+    if (td) td.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: e.clientX, clientY: e.clientY }));
+    return;
+  }
+  if (!x.to || (x.to.r1 === x.R.r1 && x.to.c1 === x.R.c1)) { paintSelection(); return; }
+  await moveCells(x.R, x.to, !!(e.ctrlKey || e.metaKey));
+});
+moveF.addEventListener('pointercancel', () => { if (moveStop()) paintSelection(); });
+moveF.addEventListener('contextmenu', (e) => e.preventDefault());
+// Los toques en el borde no llegan a la grilla (sus toques eligen rangos o abren el menú): acá se manejan con Pointer Events
+for (const t of ['touchstart', 'touchmove', 'touchcancel']) moveF.addEventListener(t, (e) => e.stopPropagation(), { passive: true });
+// Sin el clic que el navegador arma al levantar el dedo (caería en lo que quedó abajo: la celda o el menú recién abierto)
+moveF.addEventListener('touchend', (e) => { e.stopPropagation(); if (e.cancelable) e.preventDefault(); }, { passive: false });
+moveF.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); }); // el clic que arma el navegador después del toque (ya se manejó en pointerup)
 
 // ---------- Alineación de celdas (v0.0.15) ----------
 // Horizontal (automática / izquierda / centro / derecha), vertical (arriba / medio / abajo) y «Ajustar texto», sobre la
