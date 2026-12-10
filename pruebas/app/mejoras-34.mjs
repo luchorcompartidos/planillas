@@ -54,7 +54,9 @@ await typeAt('A1', '3');
 // Enter del celular (salto de renglón) antes de tocar otra celda: no queda el renglón vacío
 await setName('A1'); await page.tap('#formula'); await wait(100);
 await page.$eval('#formula', (x) => { x.value = '8\n'; x.dispatchEvent(new Event('input', { bubbles: true })); });
-await page.tap(td(4, 4)); await wait(200);
+await page.tap(td(4, 4)); await wait(300);
+// v0.2.4: A1 tenía algo, así que tocar fuera pregunta: Confirmar
+await page.evaluate(() => { [...document.querySelectorAll('#dialog-actions button')].find((x) => x.textContent === 'Confirmar')?.click(); }); await wait(300);
 check('«8» + salto al final: queda 8 y B1 = 16', (await cellsNow()).A1 === '8' && await txt(td(0, 1)) === '16', `${JSON.stringify((await stored()).cells.A1)} ${await txt(td(0, 1))}`);
 
 // 2) Barra de formatos

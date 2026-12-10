@@ -252,7 +252,7 @@ function flushNow() {
 // Al salir de la app o cerrar la pestaña: copia sincrónica (por si IndexedDB no llega) y guardado
 function onLeave() {
   posSave(); // v0.1.1
-  commit();
+  commit('soft'); // v0.2.4: un cambio sin confirmar (✓) no se guarda solo; la edición sigue al volver
   if (dirty && sheet) savePending(toStored(sheet));
   flushNow();
 }
@@ -444,7 +444,7 @@ function shift(axis, at, delta) {
   for (const [k, v] of Object.entries(sheet.cells)) if (isFormula(v)) sheet.cells[k] = refs(v, scopeFor(hn));
   otherFormulas((v) => refs(v, scopeFor(hn, true))); // =Hoja1!A5 desde otra hoja (v0.0.28)
   sheet.styles = byCell(sheet.styles);
-  if (axis === 'r') sheet.rowH = byIndex(sheet.rowH); else { sheet.colW = byIndex(sheet.colW); shiftVista(move); if (sheet.tipos) sheet.tipos = byIndex(sheet.tipos); }
+  if (axis === 'r') { sheet.rowH = byIndex(sheet.rowH); shiftFilas(move); } else { sheet.colW = byIndex(sheet.colW); shiftVista(move); if (sheet.tipos) sheet.tipos = byIndex(sheet.tipos); }
   // Celdas combinadas (v0.0.25): insertar dentro agranda, eliminar achica; la que queda de una sola celda se va
   if (mergesOf().length) {
     const k1 = axis === 'r' ? 'r1' : 'c1'; const k2 = axis === 'r' ? 'r2' : 'c2';
@@ -1317,6 +1317,7 @@ function placeEditor() {
   const st = sheet.styles[ref(sel.r, sel.c)];
   const ha = st && H_ALIGN[st.ha];
   cellEd.style.textAlign = ha === 'center' || ha === 'right' ? ha : td.classList.contains('num') && !cellEd.value ? 'right' : 'left';
+  paintEdActs();
 }
 function startEdit(initial, where = 'cell') {
   if (isRO()) { roNotice(); return; }
@@ -1332,6 +1333,7 @@ function startEdit(initial, where = 'cell') {
     focusEnd(cellEd);
   } else focusEnd(formula);
   fitFormula();
+  paintEdActs();
 }
 function liveUpdate() {
   const td = cellEl(sel.r, sel.c);
@@ -1388,9 +1390,69 @@ function fitFormula() {
   formula.style.overflowY = want > max ? 'auto' : 'hidden';
   if (h !== fxH) { const grew = h > fxH; fxH = h; if (grew && !cellEd.hidden) requestAnimationFrame(() => { if (editing && !cellEd.hidden) scrollToSel(); }); }
 }
-function hideEditor() { clearPoint(); acHide(); partOff(); if (!cellEd.hidden) { cellEd.hidden = true; cellEd.value = ''; } setTimeout(fitFormula, 0); }
-function commit() {
-  if (!editing) return;
+function hideEditor() { clearPoint(); acHide(); partOff(); if (!cellEd.hidden) { cellEd.hidden = true; cellEd.value = ''; } setTimeout(fitFormula, 0); paintEdActs(); }
+// ---------- Confirmar lo escrito con ✓ (v0.2.4) ----------
+// Una celda que ya tenía algo y cambió se guarda solo con ✓ (o Enter/Tab del teclado de la PC). Salir de otra forma
+// (tocar fuera, otra celda, un botón) no guarda: pregunta Confirmar o Cancelar. Una celda vacía se guarda como antes.
+// commit(): 'force' = guardar sin preguntar (✓, Enter, Ctrl+S, formato de una parte); 'soft' = si haría falta preguntar,
+// no hace nada y la edición sigue (al salir de la app, sincronizar, pellizcar); sin modo = pregunta si hace falta.
+const edTyped = () => (isFormula(formula.value) ? formula.value : formula.value.replace(/\n+$/, ''));
+const edGuard = () => editing && original !== '' && edTyped() !== original;
+const edActs = $('ed-acts');
+function paintEdActs() {
+  if (!edActs) return;
+  const on = editing && !!sheet && view === 'tabla';
+  edActs.hidden = !on;
+  if (!on) return;
+  // Con la barra de fórmula a la vista, los botones van en ella; si no, al lado del cuadro de la celda
+  if (formulaHidden() && !cellEd.hidden) {
+    if (edActs.parentElement !== wrap) wrap.appendChild(edActs);
+    edActs.classList.add('flota');
+    const l = parseFloat(cellEd.style.left) || 0; const t = parseFloat(cellEd.style.top) || 0;
+    const w = cellEd.offsetWidth; const aw = edActs.offsetWidth || 84;
+    const roomR = l + w + aw + 4 <= wrap.scrollLeft + wrap.clientWidth;
+    edActs.style.left = `${roomR ? l + w + 2 : Math.max(wrap.scrollLeft, l - aw - 2)}px`;
+    edActs.style.top = `${t}px`;
+  } else {
+    const fb = $('formula-bar');
+    if (edActs.parentElement !== fb) fb.appendChild(edActs);
+    edActs.classList.remove('flota'); edActs.style.left = ''; edActs.style.top = '';
+  }
+}
+let edAsking = null;
+function edAsk() {
+  const p = { sh: sheet, hk: hkey(), r: sel.r, c: sel.c, v: edTyped(), old: original };
+  cancel(); // lo de la celda vuelve a como estaba mientras se decide
+  edAsking = p;
+  const corto = (s) => { const x = String(s).replace(/\n/g, ' ⏎ '); return x.length > 60 ? `${x.slice(0, 60)}…` : x; };
+  const show = () => ask({
+    title: `¿Guardar el cambio en ${ref(p.r, p.c)}?`,
+    text: `Antes: «${corto(p.old)}». Ahora: «${corto(p.v) || '(vacía)'}». Para guardar sin esta pregunta, tocá ✓ (en la PC, Enter).`,
+    ok: 'Confirmar', cancel: 'Cancelar',
+  }).then((ok) => {
+    // Otra ventana tapó esta (por ejemplo, la de la acción que se tocó): se vuelve a preguntar cuando se cierre
+    if (ok === undefined && !$('dialog').hidden) { const wait = () => { if ($('dialog').hidden) show(); else setTimeout(wait, 250); }; setTimeout(wait, 250); return; }
+    edAsking = null;
+    if (ok) edApply(p); else snack(`Cambio en ${ref(p.r, p.c)} descartado`);
+  });
+  show();
+}
+function edApply(p) {
+  if (!sheet || sheet !== p.sh || hkey() !== p.hk) { snack(`No se guardó: ya no está abierta la hoja de ${ref(p.r, p.c)}`); return; }
+  if (isRO()) { roNotice(); return; }
+  if (p.v === getCell(p.r, p.c)) return;
+  histRecord(); setCell(p.r, p.c, p.v); histRecord();
+  if (view === 'tabla') { paintCell(p.r, p.c); repaintFormulas(); cfAfterEdit(); paintSelection(); } else refresh();
+  const v = isFormula(p.v) ? resultAt(p.r, p.c) : null;
+  snack(v instanceof FErr ? `${v.code} ${v.msg || 'en la fórmula'}` : `Guardado en ${ref(p.r, p.c)}`);
+}
+function commit(mode) {
+  if (!editing) return true;
+  if (mode !== 'force' && edGuard()) {
+    if (mode === 'soft') return false;
+    edAsk();
+    return false;
+  }
   editing = false;
   hideEditor();
   // Renglones vacíos al final (Enter del celular antes de tocar otra celda, v0.0.34): no quedan en la celda, así un
@@ -1408,6 +1470,7 @@ function commit() {
     const v = resultAt(sel.r, sel.c);
     if (v instanceof FErr) snack(`${v.code} ${v.msg || 'en la fórmula'}`);
   }
+  return true;
 }
 function cancel() {
   if (!editing) return;
@@ -1472,9 +1535,9 @@ function editKeys(e) {
   if (nlPc(e)) { e.preventDefault(); insertNl(e.target); return; }
   if (nlTouch(e, e.target)) return; // el salto lo pone el cuadro de texto (y el evento input lo copia)
   if (e.key === 'Enter') {
-    e.preventDefault(); commit(); select(sel.r + 1, sel.c);
+    e.preventDefault(); commit('force'); select(sel.r + 1, sel.c);
     if (isTouch) startEdit(undefined, e.target === formula ? 'formula' : 'cell'); else wrap.focus({ preventScroll: true });
-  } else if (e.key === 'Tab') { e.preventDefault(); commit(); select(sel.r, sel.c + (e.shiftKey ? -1 : 1)); wrap.focus({ preventScroll: true }); } else if (e.key === 'Escape') { e.preventDefault(); cancel(); wrap.focus({ preventScroll: true }); }
+  } else if (e.key === 'Tab') { e.preventDefault(); commit('force'); select(sel.r, sel.c + (e.shiftKey ? -1 : 1)); wrap.focus({ preventScroll: true }); } else if (e.key === 'Escape') { e.preventDefault(); cancel(); wrap.focus({ preventScroll: true }); }
 }
 // Al salir de los dos campos (no al pasar de uno al otro) se guarda
 const editBlur = () => setTimeout(() => {
@@ -1485,6 +1548,7 @@ const editBlur = () => setTimeout(() => {
 formula.addEventListener('focus', () => {
   if (isRO()) { roNotice(); return; }
   if (!editing) { editing = true; original = getCell(sel.r, sel.c); formula.value = original; paintSelection(); }
+  paintEdActs();
 });
 formula.addEventListener('input', () => { if (!cellEd.hidden) { cellEd.value = formula.value; fitCellEd(); } liveUpdate(); fitFormula(); setEnterHint(); });
 formula.addEventListener('focus', fitFormula);
@@ -1494,6 +1558,10 @@ formula.addEventListener('blur', editBlur);
 cellEd.addEventListener('input', () => { formula.value = cellEd.value; liveUpdate(); fitCellEd(); setEnterHint(); });
 cellEd.addEventListener('keydown', editKeys);
 cellEd.addEventListener('blur', editBlur);
+// ✓ y ✕ (v0.2.4): no le sacan el foco al campo (no se cierra el teclado antes de tiempo)
+edActs.addEventListener('pointerdown', (e) => { if (e.target.closest('button')) e.preventDefault(); });
+$('ed-ok').addEventListener('click', () => { if (!editing) return; commit('force'); if (!isTouch) wrap.focus({ preventScroll: true }); else { formula.blur(); cellEd.blur(); } });
+$('ed-no').addEventListener('click', () => { if (!editing) return; cancel(); if (!isTouch) wrap.focus({ preventScroll: true }); else { formula.blur(); cellEd.blur(); } });
 
 // ---------- Tocar celdas para armar la fórmula (paso 4b-2, v0.0.23) ----------
 // Escribiendo una fórmula, si lo último es «=», «(», «;», un operador o «:», tocar una celda (o arrastrar: rango) mete
@@ -3041,7 +3109,7 @@ function pinchable(box) {
   };
   box.addEventListener('touchstart', (e) => {
     if (e.touches.length !== 2 || !zoomKind()) { if (e.touches.length > 2) end(); return; }
-    if (editing) commit();
+    if (editing) commit('soft');
     p = { d0: dist(e.touches), z0: zoomNow(), raf: 0, next: null };
   }, { passive: true });
   box.addEventListener('touchmove', (e) => {
@@ -3522,6 +3590,7 @@ const ACENTOS = { verde: 'Verde', azul: 'Azul', violeta: 'Violeta', naranja: 'Na
 const VISTA_DEF = {
   densidad: 'comoda', franjas: true, encabezado: true, acento: 'verde', fijarPrimera: true, buscador: true,
   subtotales: true, plegables: true, calculo: 'suma', barraTotal: true, resumen: false,
+  arrGrilla: true, // v0.2.4: arrastrar registros o columnas en el Reporte cambia también la Grilla
 };
 const MAX_CHIPS = 60;
 const ANCHOS = [80, 120, 160, 240, 320, 480]; // anchos de la lista de Configurar vista (px sin el zoom)
@@ -4170,6 +4239,7 @@ function renderReport() {
   renderChips(fc, fcList, tags, counts);
   if (st.chip != null) rows = rows.filter((r) => val(r, fc).trim() === st.chip);
   if (orden) rows = sortRows(rows, orden, nums);
+  else if (Array.isArray(vget('filas'))) { const pos = new Map(repFullOrder(all).map((r, i) => [r, i])); rows = [...rows].sort((a, b) => pos.get(a) - pos.get(b)); } // v0.2.4
   const tc = totalColOf(used, nums);
   const calc = vopt('calculo');
   const nf = Math.min(repFrzOf().c, cols.length);
@@ -4333,6 +4403,261 @@ function repHeadMenu(th) {
   items.push({ label: 'Más opciones (filas fijas)…', fn: () => { openConfig(); const h3 = [...cfgBody.querySelectorAll('h3')].find((x) => x.textContent === 'Inmovilizar'); if (h3) cfgBody.scrollTop += h3.getBoundingClientRect().top - cfgBody.getBoundingClientRect().top - 8; } });
   showMenu(`Inmovilizar en el Reporte (ahora: ${off ? 'movilizado en esta pantalla' : repFrzText(F)})`, items);
 }
+// ---------- Reordenar registros y columnas arrastrando en el Reporte (v0.2.4) ----------
+// vista.arrGrilla (sin la clave = sí): el cambio se hace de verdad en la planilla (como cortar e insertar en Excel: las
+// fórmulas siguen a lo movido) y la Grilla queda igual. Apagada: solo cambia el orden del Reporte (vista.filas = [filas]
+// en el orden elegido; las columnas, en vista.columnas como en Configurar vista). Con el dedo: mantener apretado ~0,45 s y
+// arrastrar (soltar sin mover = lo de antes: cambiar el valor o el menú del título); con el mouse: apretar y arrastrar.
+function shiftFilas(move) {
+  const v = sheet && sheet.vista;
+  if (!v || !Array.isArray(v.filas)) return;
+  const a = v.filas.map(move).filter((x) => x != null);
+  if (a.length) v.filas = a; else delete v.filas;
+}
+// Todas las filas de registros en el orden del Reporte (sin el orden por columna): las de vista.filas y las nuevas en
+// su lugar natural (después de la anterior de la lista)
+function repFullOrder(all) {
+  const L = vget('filas');
+  if (!Array.isArray(L) || !L.length) return all;
+  const set = new Set(all); const seen = new Set(); const out = [];
+  for (const r of L) if (set.has(r) && !seen.has(r)) { seen.add(r); out.push(r); }
+  const miss = all.filter((r) => !seen.has(r));
+  if (!miss.length) return out;
+  const res = [];
+  let j = 0;
+  for (const r of out) { while (j < miss.length && miss[j] < r) res.push(miss[j++]); res.push(r); }
+  while (j < miss.length) res.push(miss[j++]);
+  return res;
+}
+const isAsc = (a) => a.every((x, i) => !i || a[i - 1] < x);
+// Mueve la fila (o columna) «s» antes de «dest» (índices de antes de mover; dest = cantidad: al final), con todo lo suyo
+function moveLine(axis, s, dest) {
+  shift(axis, dest, 1);
+  const s2 = s >= dest ? s + 1 : s;
+  const BIG = 1e6;
+  const src = axis === 'r' ? { r1: s2, r2: s2, c1: 0, c2: BIG } : { r1: 0, r2: BIG, c1: s2, c2: s2 };
+  const dr = axis === 'r' ? dest - s2 : 0; const dc = axis === 'c' ? dest - s2 : 0;
+  const hn = hojaName();
+  for (const [k, v] of Object.entries(sheet.cells)) {
+    if (!isFormula(v)) continue;
+    const nv = moveRefs(v, src, dr, dc, scopeFor(hn));
+    if (nv !== v) sheet.cells[k] = nv;
+  }
+  otherFormulas((v) => moveRefs(v, src, dr, dc, scopeFor(hn, true)));
+  const relocate = (obj) => {
+    const out = {};
+    for (const [k, v] of Object.entries(obj || {})) {
+      const p = parseRef(k);
+      if (!p) { out[k] = v; continue; }
+      const x = axis === 'r' ? p.r : p.c;
+      out[x !== s2 ? k : axis === 'r' ? ref(dest, p.c) : ref(p.r, dest)] = v;
+    }
+    return out;
+  };
+  sheet.cells = relocate(sheet.cells); sheet.styles = relocate(sheet.styles);
+  const mv1 = (x) => (x === s2 ? dest : x);
+  const byIdx = (o) => { if (!o) return o; const out = {}; for (const [k, v] of Object.entries(o)) out[mv1(+k)] = v; return out; };
+  if (axis === 'r') { sheet.rowH = byIdx(sheet.rowH); shiftFilas(mv1); } else { sheet.colW = byIdx(sheet.colW); shiftVista(mv1); if (sheet.tipos) sheet.tipos = byIdx(sheet.tipos); }
+  shift(axis, s2, -1);
+}
+// Dónde queda cada índice después de mover «s» antes de «dest»
+const permOf = (s, dest) => { const f = dest > s ? dest - 1 : dest; return (x) => (x === s ? f : s < x && x < dest ? x - 1 : dest <= x && x < s ? x + 1 : x); };
+// Combinadas que cortaría el movimiento (la línea movida o el lugar de destino dentro de una)
+function moveCutsMerge(axis, s, dest) {
+  const k1 = axis === 'r' ? 'r1' : 'c1'; const k2 = axis === 'r' ? 'r2' : 'c2';
+  return mergesOf().some((M) => (M[k1] <= s && s <= M[k2]) || (M[k1] < dest && dest <= M[k2]));
+}
+const repGrid = () => vopt('arrGrilla') && !sheet.g;
+function repMoveRow(s, t, after) {
+  if (isRO()) { roNotice(); return; }
+  const { rows: all } = reportData();
+  const full = repFullOrder(all);
+  const L = full.filter((x) => x !== s);
+  let i = L.indexOf(t);
+  if (i < 0 || s === t) return;
+  if (after) i++;
+  L.splice(i, 0, s);
+  if (L.every((x, k) => x === full[k])) return;
+  const label = `Registro movido (fila ${s + 1})`;
+  if (repGrid()) {
+    const dest = after ? t + 1 : t;
+    if (moveCutsMerge('r', s, dest)) { snack('No se puede mover: hay celdas combinadas en el medio'); return; }
+    const had = Array.isArray(vget('filas'));
+    withUndo(label, () => {
+      if (dest !== s && dest !== s + 1) moveLine('r', s, dest);
+      if (had) { const p = permOf(s, dest); const M = L.map(p); if (isAsc(M)) delete sheet.vista.filas; else sheet.vista.filas = M; }
+    });
+    repRedraw();
+    return;
+  }
+  histRecord();
+  setVista('filas', isAsc(L) ? undefined : L);
+  const e = histRecord(label, { vista: true });
+  repRedraw();
+  undoSnack(`${label}, solo en el Reporte`, e);
+}
+function repMoveCol(s, t, after) {
+  if (isRO()) { roNotice(); return; }
+  const { all: ordered, shown } = orderedCols(reportData().cols);
+  const vis = (c) => shown.includes(c);
+  const L = ordered.filter((x) => x !== s);
+  let i = L.indexOf(t);
+  if (i < 0 || s === t) return;
+  if (after) i++;
+  L.splice(i, 0, s);
+  if (L.every((x, k) => x === ordered[k])) return;
+  const label = `Columna «${colTitle(s)}» movida`;
+  const list = (M) => (isAsc(M) && M.every(vis) ? undefined : M.map((c, k) => ({ c, visible: vis(L[k]) })));
+  if (repGrid()) {
+    const dest = after ? t + 1 : t;
+    if (moveCutsMerge('c', s, dest)) { snack('No se puede mover: hay celdas combinadas en el medio'); return; }
+    const had = !!vget('columnas');
+    withUndo(label, () => {
+      if (dest !== s && dest !== s + 1) moveLine('c', s, dest);
+      if (had) { const p = permOf(s, dest); const v = list(L.map(p)); if (v) sheet.vista.columnas = v; else delete sheet.vista.columnas; }
+    });
+    repRedraw();
+    return;
+  }
+  histRecord();
+  setVista('columnas', list(L));
+  const e = histRecord(label, { vista: true });
+  repRedraw();
+  undoSnack(`${label}, solo en el Reporte`, e);
+}
+// Configurar vista → «Volver al orden de la Grilla»: saca el orden propio del Reporte (filas y columnas; quedan las ocultas)
+function repOrdenGrilla() {
+  if (isRO()) { roNotice(); return; }
+  histRecord();
+  setVista('filas', undefined);
+  const cl = vget('columnas');
+  if (cl) { const M = [...cl].sort((a, b) => a.c - b.c); setVista('columnas', M.every((x) => x.visible !== false) ? undefined : M); }
+  const e = histRecord('Orden de la Grilla en el Reporte', { vista: true });
+  repRedraw();
+  undoSnack('El Reporte vuelve al orden de la Grilla', e);
+}
+(function repDrag() {
+  const table = $('rep-table');
+  let st = null; // { kind: 'r' | 'c', k, x0, y0, x, y, mode: 'wait' | 'armed' | 'drag', touch, timer, as, tgt, ghost, th, r, c }
+  let skipUntil = 0; let touchAt = 0;
+  function clearMarks() { table.querySelectorAll('.rd-a, .rd-d, .cd-a, .cd-d, .alzada').forEach((x) => x.classList.remove('rd-a', 'rd-d', 'cd-a', 'cd-d', 'alzada')); }
+  function lift() {
+    if (!st) return;
+    const el = st.kind === 'r' ? table.querySelector(`tbody tr[data-r="${st.k}"]`) : table.querySelector(`thead th[data-c="${st.k}"]`);
+    if (el) el.classList.add('alzada');
+  }
+  function end(doDrop) {
+    if (!st) return;
+    const s = st; st = null;
+    clearTimeout(s.timer); clearInterval(s.as);
+    clearMarks(); document.body.classList.remove('rep-drag');
+    if (s.ghost) s.ghost.remove();
+    if (s.mode === 'drag') {
+      skipUntil = Date.now() + 350;
+      if (doDrop && s.tgt && s.tgt.k !== s.k) { if (s.kind === 'r') repMoveRow(s.k, s.tgt.k, s.tgt.after); else repMoveCol(s.k, s.tgt.k, s.tgt.after); }
+    } else if (s.mode === 'armed' && doDrop) {
+      // Soltar sin mover: lo que hacía mantener apretado (cambiar el valor, o el menú del título)
+      skipUntil = Date.now() + 350;
+      if (s.kind === 'c') repHeadMenu(s.th); else if (s.c != null) editFromReport(s.k, s.c);
+    }
+  }
+  function begin(e, x, y, touch) {
+    end(false);
+    if (!sheet || view !== 'reporte' || rr || e.target.closest('.rr')) return;
+    const th = e.target.closest('thead th[data-c]');
+    const tr = th ? null : e.target.closest('tbody tr[data-r]');
+    if (!th && (!tr || tr.classList.contains('grupo') || tr.classList.contains('vsp'))) return;
+    const td = tr && e.target.closest('td[data-c]');
+    st = { kind: th ? 'c' : 'r', k: th ? +th.dataset.c : +tr.dataset.r, x0: x, y0: y, x, y, mode: 'wait', touch, tgt: null, th, c: td ? +td.dataset.c : null };
+    if (touch) st.timer = setTimeout(() => { if (st && st.mode === 'wait') { st.mode = 'armed'; lift(); } }, 450);
+  }
+  function target() {
+    const s = st;
+    const el = document.elementFromPoint(s.x, s.y);
+    clearMarks(); lift();
+    s.tgt = null;
+    if (!el || !table.contains(el)) return;
+    if (s.kind === 'r') {
+      const tr = el.closest('tbody tr[data-r]');
+      if (!tr || tr.classList.contains('grupo') || tr.classList.contains('vsp')) return;
+      const r = +tr.dataset.r; const b = tr.getBoundingClientRect();
+      const after = s.y > b.top + b.height / 2;
+      s.tgt = { k: r, after };
+      if (r !== s.k) tr.classList.add(after ? 'rd-d' : 'rd-a');
+    } else {
+      const cell = el.closest('[data-c]');
+      if (!cell) return;
+      const c = +cell.dataset.c; const b = cell.getBoundingClientRect();
+      const after = s.x > b.left + b.width / 2;
+      s.tgt = { k: c, after };
+      const th = table.querySelector(`thead th[data-c="${c}"]`);
+      if (th && c !== s.k) th.classList.add(after ? 'cd-d' : 'cd-a');
+    }
+  }
+  function startDrag() {
+    if (isRO()) { end(false); roNotice(); return; }
+    if (st.kind === 'r' && vget('orden')) {
+      const o = vget('orden'); end(false);
+      ask({ title: 'El Reporte está ordenado', text: `Está ordenado por «${colTitle(o.c)}». Para mover registros a mano, primero hay que quitar ese orden.`, ok: 'Quitar el orden' }).then((ok) => {
+        if (!ok) return;
+        histRecord(); setVista('orden', undefined); const e = histRecord('Sin orden en el Reporte', { vista: true }); repRedraw();
+        undoSnack('Sin orden: ya podés arrastrar los registros', e);
+      });
+      return;
+    }
+    st.mode = 'drag'; clearTimeout(st.timer);
+    document.body.classList.add('rep-drag');
+    try { window.getSelection().removeAllRanges(); } catch { /* nada */ }
+    const g = document.createElement('div');
+    g.className = 'rep-ghost';
+    if (st.kind === 'c') g.textContent = `⇄ ${colTitle(st.k)}`;
+    else { const c0 = (renderReport.cols || [])[0]; g.textContent = `⇅ ${c0 != null ? shown(st.k, c0) || `Fila ${st.k + 1}` : `Fila ${st.k + 1}`}`; }
+    document.body.appendChild(g); st.ghost = g;
+    // Cerca de los bordes, el Reporte se desliza solo
+    st.as = setInterval(() => {
+      if (!st) return;
+      const b = repScroll.getBoundingClientRect();
+      if (st.kind === 'r') { const d = st.y < b.top + 36 ? -14 : st.y > b.bottom - 36 ? 14 : 0; if (d) { repScroll.scrollTop += d; target(); } } else { const d = st.x < b.left + 36 ? -14 : st.x > b.right - 36 ? 14 : 0; if (d) { repScroll.scrollLeft += d; target(); } }
+    }, 30);
+    place(); target();
+  }
+  function place() { if (st && st.ghost) { st.ghost.style.left = `${Math.round(st.x + 12)}px`; st.ghost.style.top = `${Math.round(st.y - 44)}px`; } }
+  function move(x, y) {
+    if (!st) return false;
+    st.x = x; st.y = y;
+    const far = Math.abs(x - st.x0) > 7 || Math.abs(y - st.y0) > 7;
+    if (st.mode === 'wait') {
+      if (!far) return false;
+      if (st.touch) { end(false); return false; } // con el dedo, moverse enseguida = deslizar el Reporte
+      startDrag(); return !!st;
+    }
+    if (st.mode === 'armed') { if (!far) return true; startDrag(); return !!st; }
+    place(); target(); return true;
+  }
+  table.addEventListener('touchstart', (e) => {
+    touchAt = Date.now();
+    if (e.touches.length > 1) { end(false); return; }
+    const t = e.touches[0]; begin(e, t.clientX, t.clientY, true);
+  }, { passive: true });
+  table.addEventListener('touchmove', (e) => {
+    if (!st || !st.touch) return;
+    if (e.touches.length > 1) { end(false); return; }
+    const t = e.touches[0];
+    if (move(t.clientX, t.clientY) && e.cancelable) e.preventDefault();
+  }, { passive: false });
+  table.addEventListener('touchend', (e) => { touchAt = Date.now(); if (st && st.touch) { if (st.mode !== 'wait' && e.cancelable) e.preventDefault(); end(true); } }, { passive: false });
+  table.addEventListener('touchcancel', () => end(false), { passive: true });
+  table.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || Date.now() - touchAt < 900) return;
+    begin(e, e.clientX, e.clientY, false);
+  });
+  document.addEventListener('mousemove', (e) => { if (st && !st.touch && move(e.clientX, e.clientY)) e.preventDefault(); });
+  document.addEventListener('mouseup', () => { if (st && !st.touch) end(true); });
+  // Sin clic después de arrastrar o de mantener apretado; sin el menú de mantener apretado (se abre al soltar sin mover)
+  table.addEventListener('click', (e) => { if (Date.now() < skipUntil) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+  table.addEventListener('contextmenu', (e) => { if (Date.now() - touchAt < 1500) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && st) { e.preventDefault(); end(false); } });
+}());
 async function editFromReport(r, c) {
   if (isRO()) { roNotice(); return; }
   const { cols, rows } = reportData();
@@ -4469,6 +4794,11 @@ function renderConfig() {
     h += chk('subtotales', 'Subtotales por grupo', vopt('subtotales'), tc == null ? ' <small>(elegí la columna del total)</small>' : '');
     h += chk('plegables', 'Grupos plegables (tocar el grupo)', vopt('plegables'));
   }
+  h += '<h3>Reordenar arrastrando</h3>';
+  h += chk('arrGrilla', 'Cambiar también la Grilla', vopt('arrGrilla'));
+  h += `<p class="cfg-nota">Arrastrá un registro (fila) o un título de columna para cambiarlo de lugar (con el dedo: mantenelo apretado y arrastralo; con el mouse: apretá y arrastrá). ${vopt('arrGrilla') ? 'Activado: se mueve de verdad en la planilla (la Grilla queda igual que el Reporte y las fórmulas siguen a lo movido).' : 'Desactivado: solo cambia el orden del Reporte; la Grilla queda como está.'} Se guarda en la planilla.</p>`;
+  const manual = Array.isArray(vget('filas')) || ((vget('columnas') || []).some((x, i, a) => i && a[i - 1].c > x.c));
+  h += `<div class="cfg-btns"><button type="button" class="cfg-btn" data-ordengrilla="1"${manual ? '' : ' disabled'}>Volver al orden de la Grilla</button></div>`;
   h += '<h3>Total</h3>';
   const tAuto = vget('totalCol') == null;
   h += selRow('totalCol', 'Columna del total', opt('', `Automática${tAuto && tc != null ? ` (${colTitle(tc)})` : tAuto ? ' (ninguna)' : ''}`, tAuto ? '' : vget('totalCol'))
@@ -4544,6 +4874,7 @@ cfgBody.addEventListener('change', (e) => {
 cfgBody.addEventListener('click', (e) => {
   const ac = e.target.closest('[data-acento]');
   if (ac) { setVista('acento', ac.dataset.acento); cfgChanged(); return; }
+  if (e.target.closest('[data-ordengrilla]')) { repOrdenGrilla(); renderConfig(); return; }
   if (e.target.closest('[data-fitall]')) {
     const back = fitRepCols(orderedCols(reportData().cols).shown);
     snack('Anchos ajustados al contenido', 'Deshacer', back);
@@ -5372,7 +5703,7 @@ document.addEventListener('keydown', (e) => {
   if (mod && k === 's') {
     e.preventDefault();
     if (e.shiftKey) { exportFile(sheet, 'xlsx'); return; }
-    commit(); flushNow().then(() => snack('Guardado (Planillas guarda sola cada cambio; Ctrl+Mayús+S exporta a Excel)'));
+    commit('force'); flushNow().then(() => snack('Guardado (Planillas guarda sola cada cambio; Ctrl+Mayús+S exporta a Excel)'));
     return;
   }
   if (mod && !e.shiftKey && k === 'o') { e.preventDefault(); pickImport(); return; }
@@ -6451,7 +6782,7 @@ function editPick() {
 const RT_TXT = { b: 'Negrita', i: 'Cursiva', u: 'Subrayado', s: 'Tachado', fc: 'Color' };
 // Aplica a la parte [a, z) de la celda (r, c): val 'toggle' (prende o apaga), 1/0, un color o null (el de la celda)
 function rtApply({ r, c, a, z }, key, val) {
-  commit();
+  commit('force'); // v0.2.4: dar formato a una parte mientras se escribe es seguir con la celda (no pregunta)
   if (isRO()) { roNotice(); return; }
   const k = ref(r, c); const text = sheet.cells[k] || '';
   if (!rtOk(text) || z <= a) return;
@@ -7214,7 +7545,7 @@ async function openOther(msg) {
 }
 const filesOpen = () => !$('files').hidden;
 const nubeHooks = {
-  flush: async () => { commit(); await flushNow(); },
+  flush: async () => { commit('soft'); await flushNow(); },
   askUpload: async (n) => {
     // Espera a que no haya otro diálogo abierto (por ejemplo, el de «Iniciar sesión» o «Mi cuenta»)
     for (let i = 0; i < 2; i++) { while (!$('dialog').hidden) await new Promise((r) => setTimeout(r, 400)); await new Promise((r) => setTimeout(r, 700)); }
