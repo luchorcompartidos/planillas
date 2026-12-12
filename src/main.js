@@ -46,7 +46,9 @@ import './styles.css';
 import { APP_VERSION, CHANGELOG_URL, getLatestRelease, isNewer, formatDate } from './version.js';
 import {
   initNative, isNative, setStatusBar, minimizeApp, deviceInfo, deliverFile, clipboardWrite, clipboardRead, canShareText, shareText, onAppLink,
+  apkUpdater, onAppResume,
 } from './native.js';
+import { createUpdater, UPDATE_PREF_KEY, UPDATE_MODES, INTERVAL as UPDATE_INTERVAL } from './actualizar.js';
 import { colName, parseRef, ref, isNum, parseRange, rangeName, dateSerial, serialDate } from './refs.js';
 import {
   makeBook, isFormula, displayValue, valueText, shiftRefs, offsetRefs, FUNCS, FErr, autoNf, dateLook, moveRefs, scopeFor, renameSheetRefs, dropSheetRefs,
@@ -6387,22 +6389,83 @@ function showVersion() {
     ${r && isNewer(r.tag) ? `<p><b>Hay una versión nueva: ${esc(r.tag)}</b></p>` : ''}
     ${dev ? `<p>Equipo: ${esc(dev)}</p>` : ''}
     <p><a href="${CHANGELOG_URL}" target="_blank" rel="noopener">Changelog (Releases en GitHub)</a></p>
+    <p><button class="text-btn" id="ver-upd-now" type="button">Buscar una versión nueva ahora</button>${isNative ? `<br><label style="display:inline-flex;gap:6px;align-items:center;margin-top:6px">Bajar sola la versión nueva: <select id="ver-upd-mode"><option value="wifi">solo con Wi-Fi</option><option value="siempre">también con datos</option><option value="nunca">nunca (avisar)</option></select></label>` : ''}</p>
     <p>Cuenta: ${cuentaUser() ? `sesión iniciada (${esc(cuentaUser().email || '')})` : 'sin iniciar sesión (opcional)'}</p>
     <p style="color:#5F6368">${cuentaUser() ? 'Las planillas de tu cuenta se guardan en la nube y se ven en todos tus dispositivos (si cambia la misma en dos lados a la vez, lo de este dispositivo queda en una copia).' : 'Sin sesión, las planillas quedan solo en este dispositivo.'}</p>`);
 }
-$('btn-version').addEventListener('click', showVersion);
+$('btn-version').addEventListener('click', () => {
+  showVersion();
+  $('ver-upd-now')?.addEventListener('click', () => { closeDialog(); checkUpdateNow(); });
+  const m = $('ver-upd-mode');
+  if (m) {
+    m.value = updatePref();
+    m.addEventListener('change', () => {
+      try { localStorage.setItem(UPDATE_PREF_KEY, m.value); } catch { /* sin almacenamiento */ }
+      if (m.value !== 'nunca') checkUpdate({ force: true });
+    });
+  }
+});
 
-async function checkUpdate() {
-  release = await getLatestRelease();
-  if (!release || !isNewer(release.tag)) return;
-  $('update-text').textContent = `Hay una versión nueva (${release.tag}).`;
-  const btn = $('update-action');
-  btn.textContent = isNative ? 'Descargar' : 'Recargar';
-  btn.onclick = () => {
-    if (isNative && release.apk) window.open(release.apk, '_blank');
-    else location.reload();
-  };
-  $('update-banner').hidden = false;
+/* ---------- Actualizaciones (v0.3.0, estándar «Actualización según la plataforma», como ANote... v0.8.0) ---------- */
+// Antes: se buscaba una sola vez, al abrir; con la app abierta (pestaña fija, web instalada o el APK vuelto de segundo
+// plano) no se enteraba, y en el APK «Descargar» abría el navegador. Ahora: al abrir, al volver a la app y cada media
+// hora (como mucho una vez cada 10 min). Lógica en actualizar.js; acá el aviso (#update-banner), el aviso de abajo y el
+// plugin del APK (native.js). Web: si al abrir llegó una copia vieja y en los primeros 8 s no se tocó nada, recarga
+// sola (una vez por versión); si no, el aviso. APK: baja el .apk (solo con Wi-Fi, por defecto) y abre el instalador.
+const OPEN_T0 = Date.now(); let openTouched = false;
+['pointerdown', 'keydown', 'input'].forEach((ev) => window.addEventListener(ev, () => { openTouched = true; }, { capture: true, passive: true }));
+const webInstalled = () => !!(window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+// La marca ?v= de la recarga ya cumplió (saltear la caché): se saca de la dirección para que no quede en favoritos
+try { const u0 = new URL(location.href); if (u0.searchParams.has('v')) { u0.searchParams.delete('v'); history.replaceState(history.state, '', u0.pathname + u0.search + u0.hash); } } catch { /* sin history */ }
+function reloadFresh() {
+  try { onLeave(); } catch { /* nada */ }
+  const u = new URL(location.href); u.searchParams.set('v', Date.now()); location.replace(u);
+}
+function autoReloadWeb(tag) {
+  if (isNative || openTouched || editing || Date.now() - OPEN_T0 > 8000) return false;
+  const k = 'planillas-auto-recarga';
+  try { if (sessionStorage.getItem(k) === tag) return false; sessionStorage.setItem(k, tag); } catch { return false; }
+  reloadFresh();
+  return true;
+}
+const updatePref = () => { try { const v = localStorage.getItem(UPDATE_PREF_KEY); return UPDATE_MODES.includes(v) ? v : 'wifi'; } catch { return 'wifi'; } };
+const updater = createUpdater({
+  getLatest: async () => { const r = await getLatestRelease(); if (r) release = r; return r; },
+  isNewer: (tag) => isNewer(tag),
+  native: apkUpdater,
+  getMode: updatePref,
+  ui: {
+    show({ text, action, onAction }) {
+      $('update-text').textContent = text;
+      const b = $('update-action');
+      b.textContent = action || ''; b.hidden = !action;
+      b.onclick = () => onAction?.();
+      $('update-banner').hidden = false;
+    },
+    hide() { $('update-banner').hidden = true; },
+    snack: (text, action, onAction) => snack(text, action, onAction),
+    reload: () => reloadFresh(),
+    autoReload: (tag) => autoReloadWeb(tag),
+    installed: () => webInstalled(),
+    openUrl: (url) => window.open(url, '_blank'),
+  },
+});
+function checkUpdate(opts) { return updater.check(opts); }
+setInterval(() => { if (!document.hidden) checkUpdate(); }, UPDATE_INTERVAL);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdate(); });
+window.addEventListener('online', () => checkUpdate());
+onAppResume(() => checkUpdate());
+
+// «Buscar ahora» (diálogo de la versión): consulta ya y dice el resultado.
+async function checkUpdateNow() {
+  snack('Buscando una versión nueva…');
+  const res = await checkUpdate({ force: true });
+  const tag = release?.tag;
+  if (res === 'al-dia') snack(`Tenés la última versión (v${APP_VERSION})`);
+  else if (res === 'sin-datos' || res === 'error') snack('No se pudo consultar GitHub. Probá más tarde');
+  else if (res === 'aviso' && release?.cached) snack(`Hay una versión nueva (${tag}), pero ahora no hay conexión`);
+  else if (res === 'bajando') snack(`Descargando ${tag}: mirá el aviso de arriba`);
+  else if (res === 'aviso' || res === 'lista') snack($('update-text').textContent, $('update-action').textContent, () => $('update-action').click());
 }
 
 // ---------- Inicio ----------
@@ -8630,7 +8693,8 @@ initPwa({
   }),
 });
 initCuenta({ $, esc, openDialog, closeDialog, snack, hideSnack, nube: nubeHooks });
-checkUpdate();
+checkUpdate({ force: true });
 if (!isNative && 'serviceWorker' in navigator && location.protocol === 'https:') {
-  navigator.serviceWorker.register('./sw.js').catch(() => {});
+  // v0.3.0: sw.js?v=<versión>: cada Release cambia la URL y el service worker se reinstala solo
+  navigator.serviceWorker.register(`./sw.js?v=${encodeURIComponent(APP_VERSION)}`, { updateViaCache: 'none' }).catch(() => {});
 }

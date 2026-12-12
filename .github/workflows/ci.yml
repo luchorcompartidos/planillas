@@ -241,6 +241,8 @@ jobs:
             APK=android/app/build/outputs/apk/debug/app-debug.apk
           fi
           cp "$APK" "out/planillas-v${VERSION}.apk"
+          # Link fijo a la última (estándar de versiones): releases/latest/download/planillas.apk (v0.3.0)
+          cp "$APK" "out/planillas.apk"
           # Verificar la huella de la firma (debe coincidir con la SHA-1 cargada en Firebase)
           "$ANDROID_HOME"/build-tools/$(ls "$ANDROID_HOME"/build-tools | sort -V | tail -1)/apksigner verify --print-certs "out/planillas-v${VERSION}.apk" | grep -i "SHA-1" || true
       - name: Verificar mínimo de Android en el APK
@@ -260,6 +262,7 @@ jobs:
           | Archivo | Arquitectura | Para |
           |---|---|---|
           | \`planillas-v${VERSION}.apk\` | universal (armeabi-v7a, arm64-v8a, x86, x86_64) | Todos: celulares y tablets con **Android 5.0 o más** |
+          | \`planillas.apk\` | el mismo, con nombre fijo | Link que baja siempre la última: \`releases/latest/download/planillas.apk\` |
 
           Es un solo APK para todos los equipos (no tiene partes nativas por arquitectura).
 

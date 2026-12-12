@@ -4,6 +4,7 @@
 - Android 5.0: arreglo de @capacitor/status-bar (getRootWindowInsets es de Android 6)
 - MainActivity propia que registra el plugin Portapapeles (copiar y pegar celdas, v0.0.8), como en ANote...
 - App Links (v0.0.13): los links https://luchorcompartidos.github.io/planillas/... abren el APK
+- Actualizaciones dentro de la app (v0.3.0, plugin Actualizador como en ANote...): permisos y caché en el FileProvider
 Referencia: android-extra/patch-android.py del repo luchorcompartidos/notas y
 plantilla/APK-DISPOSITIVOS-VIEJOS.md (sección 8) del repo luchorcompartidos/home.
 """
@@ -52,7 +53,26 @@ links = '''
 if 'android:pathPrefix="/planillas"' not in m:
     m, n = re.subn(r'(<category android:name="android.intent.category.LAUNCHER"\s*/>\s*</intent-filter>)', lambda x: x.group(1) + links, m, count=1)
     assert n == 1, 'No se encontró el intent-filter del lanzador para agregar los App Links'
+# Actualizaciones dentro de la app (v0.3.0, plugin propio Actualizador, copiado de ANote... v0.7.5): abrir el
+# instalador de Android con el .apk bajado (Android 8+ lo exige; antes no existe y no molesta) y saber si la
+# conexión es de datos móviles (la descarga automática es solo con Wi-Fi).
+if 'REQUEST_INSTALL_PACKAGES' not in m:
+    m = m.replace('<application', '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n\n    <application', 1)
+if 'ACCESS_NETWORK_STATE' not in m:
+    m = m.replace('<application', '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n\n    <application', 1)
+assert 'REQUEST_INSTALL_PACKAGES' in m and 'ACCESS_NETWORK_STATE' in m, 'No se pudieron agregar los permisos de las actualizaciones'
+assert 'FileProvider' in m, 'El manifest ya no trae el FileProvider de Capacitor (lo usan las actualizaciones)'
 open(m_path, 'w', encoding='utf-8').write(m)
+
+# El instalador de Android 7+ recibe el .apk como content:// del FileProvider de Capacitor: tiene que incluir la caché.
+# (Android 5 y 6 usan file:// de la caché externa: ver ActualizadorPlugin y APK-DISPOSITIVOS-VIEJOS.md, sección 8.)
+fp_path = f'{APP}/res/xml/file_paths.xml'
+fp = open(fp_path, encoding='utf-8').read() if os.path.exists(fp_path) else '<?xml version="1.0" encoding="utf-8"?>\n<paths xmlns:android="http://schemas.android.com/apk/res/android">\n</paths>\n'
+if '<cache-path' not in fp:
+    fp = fp.replace('</paths>', '    <cache-path name="planillas_cache" path="." />\n</paths>', 1)
+    os.makedirs(os.path.dirname(fp_path), exist_ok=True)
+    open(fp_path, 'w', encoding='utf-8').write(fp)
+assert '<cache-path' in fp, 'No se pudo agregar la caché al FileProvider'
 
 # 4. Android 5.0 (API 21): @capacitor/status-bar 7 llama a View.getRootWindowInsets() (API 23) sin control
 # al arrancar y la app se cierra con NoSuchMethodError (caso ANote... v0.2.5-v0.2.6). Se protege con SDK_INT
@@ -75,4 +95,5 @@ assert '.PlanillasApp' in m and 'CierreActivity' in m, 'No se pudo agregar el at
 assert 'android:pathPrefix="/planillas"' in m and 'android:autoVerify="true"' in m, 'Faltan los App Links en el manifest'
 ma = open(f'{PKG_DIR}/MainActivity.java', encoding='utf-8').read()
 assert 'registerPlugin(PortapapelesPlugin.class)' in ma, 'MainActivity sin el plugin Portapapeles'
-print('Proyecto Android ajustado: ícono, atrapador de cierres, portapapeles, App Links y status-bar para Android 5')
+assert 'registerPlugin(ActualizadorPlugin.class)' in ma, 'MainActivity sin el plugin Actualizador'
+print('Proyecto Android ajustado: ícono, atrapador de cierres, portapapeles, App Links, actualizaciones y status-bar para Android 5')

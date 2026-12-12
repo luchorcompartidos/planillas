@@ -9,6 +9,8 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         // Plugin propio: leer y escribir el portapapeles del sistema (copiar y pegar celdas)
         registerPlugin(PortapapelesPlugin.class);
+        // Plugin propio: bajar la versión nueva dentro de la app y abrir el instalador (v0.3.0, como ANote...)
+        registerPlugin(ActualizadorPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }
