@@ -1160,6 +1160,34 @@ function addExtra() {
   if (extraKey !== hkNow()) { extra = []; extraKey = hkNow(); }
   if (!extra.some((X) => sameRect(X, R))) extra.push(R);
 }
+// v0.3.3: Ctrl + clic sobre algo que ya está elegido lo saca de la selección (como Excel 365). Cada rango que lo toca se
+// parte en los pedazos que quedan alrededor (arriba, abajo, izquierda, derecha); el último pasa a ser el rango activo.
+function subRect(A, B) {
+  if (!overlaps(A, B)) return [A];
+  const out = [];
+  if (A.r1 < B.r1) out.push({ r1: A.r1, r2: B.r1 - 1, c1: A.c1, c2: A.c2 });
+  if (A.r2 > B.r2) out.push({ r1: B.r2 + 1, r2: A.r2, c1: A.c1, c2: A.c2 });
+  const r1 = Math.max(A.r1, B.r1); const r2 = Math.min(A.r2, B.r2);
+  if (A.c1 < B.c1) out.push({ r1, r2, c1: A.c1, c2: B.c1 - 1 });
+  if (A.c2 > B.c2) out.push({ r1, r2, c1: B.c2 + 1, c2: A.c2 });
+  return out;
+}
+// B entero dentro de lo elegido (una celda, una combinada, una columna o fila entera)
+const covered = (B) => rects().reduce((rem, R) => rem.flatMap((X) => subRect(X, R)), [B]).length === 0;
+// Saca B de la selección; false si B no estaba elegido entero (entonces Ctrl + clic suma, como siempre).
+// Si no queda nada (era lo único elegido), la celda sigue elegida: siempre hay una.
+function unselect(B) {
+  if (!covered(B)) return false;
+  if (editing) commit();
+  const list = [];
+  for (const R of rects()) for (const X of subRect(R, B)) if (!list.some((Y) => sameRect(X, Y))) list.push(X);
+  if (!list.length) return true;
+  const last = list.pop();
+  extra = list; extraKey = hkNow();
+  sel = { r: last.r1, c: last.c1 }; far = { r: last.r2, c: last.c2 };
+  paintSelection();
+  return true;
+}
 
 // ---------- Celdas combinadas (paso 9 / 3c-2, v0.0.25) ----------
 // sheet.merges = ['A1:C1', 'B3:B5']: cada rango se ve como una sola celda (la de arriba a la izquierda, con su valor y su
@@ -1643,7 +1671,11 @@ grid.addEventListener('click', (e) => {
     if (brush && !e.shiftKey) { select(r, c, { scroll: false }); brushApply(); return; } // Copiar formato (v0.0.34)
     if (e.shiftKey) { select(r, c, { scroll: false, extend: true }); return; }
     // Ctrl + clic (v0.2.2): lo elegido queda y se suma esta celda (Ctrl + Mayús + clic agranda el último rango)
-    if ((e.ctrlKey || e.metaKey) && !(editing && isFormula(formula.value))) { select(r, c, { scroll: false, add: true }); wrap.focus({ preventScroll: true }); return; }
+    // v0.3.3: Ctrl + clic sobre una celda ya elegida la saca de la selección
+    if ((e.ctrlKey || e.metaKey) && !(editing && isFormula(formula.value))) {
+      if (!unselect(mergeAt(r, c) || { r1: r, r2: r, c1: c, c2: c })) select(r, c, { scroll: false, add: true });
+      wrap.focus({ preventScroll: true }); return;
+    }
     const same = r === sel.r && c === sel.c && !editing && !isRange();
     select(r, c, { scroll: false });
     if (same) startEdit(); // segundo toque en la misma celda: escribir en la celda
@@ -1654,6 +1686,9 @@ grid.addEventListener('click', (e) => {
   if (!th) return;
   // Tocar el encabezado elige la columna o la fila entera; la esquina, toda la planilla
   const add = (e.ctrlKey || e.metaKey) ? { add: true } : undefined; // Ctrl + clic: se suma la columna o la fila (v0.2.2)
+  // v0.3.3: Ctrl + clic en el encabezado de una columna o fila ya elegida entera la saca
+  const unB = !add || th.classList.contains('corner') ? null : th.dataset.c != null ? { r1: 0, r2: sheet.rows - 1, c1: +th.dataset.c, c2: +th.dataset.c } : th.dataset.r != null ? { r1: +th.dataset.r, r2: +th.dataset.r, c1: 0, c2: sheet.cols - 1 } : null;
+  if (unB && unselect(unB)) { if (!isTouch) wrap.focus({ preventScroll: true }); return; }
   if (th.classList.contains('corner')) selectAll();
   else if (th.dataset.c != null) { if (e.shiftKey && !add && far.r >= sheet.rows - 1 && sel.r === 0) { far = { r: far.r, c: +th.dataset.c }; paintSelection(); } else selectCol(+th.dataset.c, add); } else if (th.dataset.r != null) { if (e.shiftKey && !add && far.c >= sheet.cols - 1 && sel.c === 0) { far = { r: +th.dataset.r, c: far.c }; paintSelection(); } else selectRow(+th.dataset.r, add); }
   if (!isTouch) wrap.focus({ preventScroll: true });
@@ -6230,7 +6265,7 @@ const KEYS = [
     ['Flechas · Tab', 'Moverse (con Mayús: elegir un rango)'],
     ['Enter · F2', 'Escribir en la celda (Esc: cancelar)'],
     ['Supr · Retroceso', 'Preguntar: Eliminar filas/columnas o Borrar el contenido · Borrar sin preguntar'],
-    ['Ctrl+clic · Ctrl+arrastrar', 'Sumar celdas o rangos a lo elegido (el pie los calcula juntos; Ctrl+Mayús+clic agranda el último)'],
+    ['Ctrl+clic · Ctrl+arrastrar', 'Sumar celdas o rangos a lo elegido (el pie los calcula juntos; Ctrl+Mayús+clic agranda el último). Ctrl+clic sobre una celda, columna o fila ya elegida la saca'],
     ['Ctrl+A', 'Elegir todo'],
     ['Ctrl+C · X · V', 'Copiar · Cortar · Pegar (también con Excel)'],
     ['Ctrl+Mayús+V', 'Pegar solo los valores (clic derecho en Pegar: pegado especial)'],
