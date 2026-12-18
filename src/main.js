@@ -2679,6 +2679,18 @@ async function pasteSel(textFromEvent, mode = 'all', { label: label0 = null } = 
 const gridHasFocus = () => view === 'tabla' && !editing && document.activeElement === wrap && $('menu').hidden && $('dialog').hidden;
 document.addEventListener('copy', (e) => { if (gridHasFocus() && e.clipboardData) { e.preventDefault(); copySel(false, e); } });
 document.addEventListener('cut', (e) => { if (gridHasFocus() && e.clipboardData) { e.preventDefault(); copySel(true, e); } });
+// v0.3.2: copiar o cortar TEXTO con el navegador (Ctrl+C en la barra de fórmula, clic derecho → Copiar, el menú de
+// Android) deja vieja la celda copiada antes en la app: se olvida. Si no, cuando el navegador no deja leer el
+// portapapeles, el botón Pegar usaba esa celda (con las referencias corridas) en vez del texto. Se mira antes que los
+// de arriba (captura); el cuadro de texto oculto de clipboardWrite (readonly) es la copia de la propia app.
+for (const t of ['copy', 'cut']) {
+  document.addEventListener(t, (e) => {
+    if (gridHasFocus()) return; // copiar celdas: lo maneja copySel
+    const el = e.target;
+    if (el && el.readOnly && el !== formula && el !== cellEd) return;
+    clip = null;
+  }, true);
+}
 document.addEventListener('paste', (e) => {
   if (!gridHasFocus() || !e.clipboardData) return;
   e.preventDefault();

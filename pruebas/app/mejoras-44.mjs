@@ -1,4 +1,4 @@
-// Prueba en Chrome de la v0.3.1: con la celda en edición, Copiar / Cortar / Pegar de la app trabajan con el TEXTO
+// Prueba en Chrome de la v0.3.1 (y v0.3.2: copiar texto con el navegador olvida la celda copiada antes): con la celda en edición, Copiar / Cortar / Pegar de la app trabajan con el TEXTO
 // elegido en la barra de fórmula (o en el cuadro de la celda): al pegarlo en otra fila las referencias quedan tal cual
 // («=A1+B1» sigue siendo «=A1+B1»), y Pegar escribiendo inserta el texto en el cursor. Copiar la CELDA y pegarla en
 // otra fila sigue corriendo las referencias, como Excel. En la PC y en el celular (360 px, toques).
@@ -105,6 +105,20 @@ for (const mobile of [false, true]) {
     await H.cancelar();
     await H.setName('C7'); await page.focus('#grid-wrap'); await page.keyboard.down('Control'); await page.keyboard.press('v'); await page.keyboard.up('Control'); await wait(300);
     check('PC: Ctrl+C en la barra y Ctrl+V en la grilla queda tal cual', (await H.raw('C7')) === '=A1+B1', await H.raw('C7'));
+    // 8) (v0.3.2) Navegador que no deja leer el portapapeles: copiar una celda, después copiar el texto con el navegador
+    // (Ctrl+C o clic derecho → Copiar) y tocar el botón Pegar: antes pegaba la celda vieja con las referencias corridas
+    await page.evaluate(() => { navigator.clipboard.readText = () => Promise.reject(new Error('sin permiso')); });
+    await H.setName('C1'); await page.focus('#grid-wrap'); await page.keyboard.down('Control'); await page.keyboard.press('c'); await page.keyboard.up('Control'); await wait(150);
+    await H.elegir('C1', 0);
+    await page.keyboard.down('Control'); await page.keyboard.press('c'); await page.keyboard.up('Control'); await wait(150);
+    await H.cancelar();
+    await H.setName('C8'); await H.press('#btn-paste');
+    check('PC sin leer el portapapeles: Pegar no usa la celda copiada antes (C8 no queda «=A8+B8»)', (await H.raw('C8')) !== '=A8+B8', await H.raw('C8'));
+    check('PC sin leer el portapapeles: avisa que no pudo leerlo', /No se pudo leer el portapapeles/.test(await H.snack()), await H.snack());
+    // 9) Copiar la celda y pegarla con el botón, sin leer el portapapeles: sigue andando (lo de la app)
+    await H.setName('C1'); await H.press('#btn-copy');
+    await H.setName('C9'); await H.press('#btn-paste');
+    check('PC sin leer el portapapeles: copiar y pegar la celda con los botones sigue corriendo las referencias', (await H.raw('C9')) === '=A9+B9', await H.raw('C9'));
   }
   await page.screenshot({ path: `${SHOTS}/m44-${mobile ? 'celular' : 'pc'}.png` });
   check(`${T}: sin errores de JavaScript`, errs.length === 0, errs.join(' | '));

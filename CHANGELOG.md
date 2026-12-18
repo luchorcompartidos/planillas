@@ -4,6 +4,7 @@
 > El detalle completo de cada versión (pruebas, decisiones, datos técnicos) sigue en `DESARROLLO-TECNICO.md`, secciones A a E. Changelog público: las Releases de GitHub.
 
 ## Historial (resumido; completo en `DESARROLLO-TECNICO.md`, sección E)
+- v0.3.2 (2026-12-18) — Copiar texto con el navegador (Ctrl+C en la barra, clic derecho → Copiar, menú de Android) olvida la celda copiada antes: el botón Pegar ya no la usa cuando el navegador no deja leer el portapapeles (seguía fallando en Windows).
 - v0.3.1 (2026-12-18) — Copiar texto elegido en la barra de fórmula (o en la celda, escribiendo) con Copiar/Cortar de la app lo pega tal cual en otra celda, sin correr las referencias; Pegar escribiendo inserta en el cursor. Copiar la celda sigue corriéndolas, como Excel.
 - v0.3.0 (2026-12-12, Minor) — Actualización según la plataforma: aviso de versión nueva con la app abierta (al abrir, al volver y cada 30 min) en la web, la web instalada y el APK; la web recarga sola al abrir si llegó una copia vieja; `sw.js` primero de la red; el APK baja la nueva dentro de la app y abre el instalador. Migración a `CLAUDE.md` + `CHANGELOG.md`.
 - v0.2.6 (2026-12-10) — Fórmulas con otra planilla que siguen andando y se corrigen solas al renombrar la planilla o la hoja; mover celdas arrastrando desde el borde de lo elegido (Ctrl = copiar; con el dedo, mantener el borde).

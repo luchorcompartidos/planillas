@@ -53,3 +53,4 @@ Planillas tipo Excel pensadas primero para el celular: web + Android (Capacitor,
 | v0.2.6 | Las fórmulas con otra planilla siguen andando y se corrigen solas al renombrar la planilla o la hoja; mover celdas arrastrando desde el borde de lo elegido (como Excel y Google Sheets) |
 | v0.3.0 | Aviso de versión nueva con la app abierta (al abrir, al volver y cada 30 min) en la web, la web instalada y el APK; la web recarga sola al abrir con una copia vieja; el APK baja e instala la nueva |
 | v0.3.1 | Copiar el texto elegido de una fórmula (escribiendo en la celda) con Copiar/Cortar de la app lo pega tal cual, sin correr las referencias; Pegar escribiendo inserta en el cursor |
+| v0.3.2 | Copiar texto con el navegador (Ctrl+C, clic derecho → Copiar) olvida la celda copiada antes: Pegar ya no pega esa celda cuando el navegador no deja leer el portapapeles |
