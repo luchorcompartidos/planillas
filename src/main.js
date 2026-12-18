@@ -2506,7 +2506,38 @@ function pasteVal(r, c) {
   }
   return valueText(v);
 }
+// v0.3.1: escribiendo en una celda (barra de fórmula o cuadro de la celda), Copiar / Cortar / Pegar de la app trabajan
+// con el TEXTO, como Excel y Google: copian lo elegido tal cual (sin correr las referencias al pegar) y pegan en el
+// cursor. Antes copiaban la celda entera y, al pegarla en otra fila, «=A1+B1» pasaba a «=A3+B3».
+function editField() {
+  if (!editing) return null;
+  const a = document.activeElement;
+  if (a === formula || a === cellEd) return a;
+  return cellEd.hidden ? formula : cellEd;
+}
+async function copyEditText(el, cut) {
+  const a = el.selectionStart; const z = el.selectionEnd;
+  const text = el.value.slice(a, z);
+  // El cálculo parcial (v0.2.0) copiaría «expresión = resultado» medio segundo después y pisaría lo copiado
+  clearTimeout(partT); partSkip = `${a}:${z}:${el.value}`;
+  const ok = await clipboardWrite(text);
+  clip = null; // lo copiado es texto: al pegarlo en otra celda queda tal cual
+  if (cut) { el.setRangeText('', a, z, 'end'); el.dispatchEvent(new Event('input', { bubbles: true })); }
+  const corto = text.length > 30 ? `${text.slice(0, 30)}…` : text;
+  snack(ok ? `${cut ? 'Cortado' : 'Copiado'} el texto «${corto}» (se pega tal cual, sin cambiar las referencias)` : 'No se pudo copiar el texto (probá con el menú del teclado)');
+}
+async function pasteEditText(el) {
+  const text = await clipboardRead();
+  if (text == null) { snack('No se pudo leer el portapapeles (en la PC probá con Ctrl+V)'); return; }
+  if (text === '') { snack('El portapapeles está vacío'); return; }
+  el.setRangeText(text.replace(/\r\n?/g, '\n').replace(/\n$/, ''), el.selectionStart, el.selectionEnd, 'end');
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
 async function copySel(cut, ev) {
+  if (!ev) { // botones o menú de la app (Ctrl+C con la celda en edición ya es el del navegador: copia el texto)
+    const el = editField();
+    if (el && el.selectionStart !== el.selectionEnd) { await copyEditText(el, cut && !isRO()); return; }
+  }
   if (cut && isRO()) cut = false; // solo puede ver: cortar copia
   const R = grab(cut);
   const n = (R.r2 - R.r1 + 1) * (R.c2 - R.c1 + 1);
@@ -2548,6 +2579,7 @@ function transpose(m, fill) {
   return out;
 }
 async function pasteSel(textFromEvent, mode = 'all', { label: label0 = null } = {}) {
+  if (textFromEvent == null && mode === 'all' && !label0) { const el = editField(); if (el) { await pasteEditText(el); return; } } // v0.3.1
   commit();
   if (isRO()) { roNotice(); return; }
   let text = textFromEvent;
@@ -7149,6 +7181,7 @@ if (stBtn) stBtn.addEventListener('click', statMenu);
 const PART_COPY_KEY = 'planillas-parcial-copiar'; // '0' = no copiar (de cada dispositivo)
 let part = null; // { t, res, ok, copied }
 let partT = 0; let partLast = ''; let partRaf = 0;
+let partSkip = ''; // v0.3.1: selección ya copiada con Copiar/Cortar de la app (no se vuelve a copiar como «… = resultado»)
 function partOff() {
   clearTimeout(partT);
   if (!part) return;
@@ -7182,7 +7215,7 @@ function partCheck() {
   statPaint();
   // Copiar (si está activado): cuando la selección queda quieta un momento, una vez por cada selección distinta
   clearTimeout(partT);
-  if (ok && !part.err && prefOn(PART_COPY_KEY)) {
+  if (ok && !part.err && prefOn(PART_COPY_KEY) && partSkip !== `${a}:${z}:${el.value}`) {
     const txt = `${part.t} = ${res}`;
     if (txt === partLast) { part.copied = true; statPaint(); return; }
     partT = setTimeout(async () => {

@@ -51,3 +51,5 @@ Planillas tipo Excel pensadas primero para el celular: web + Android (Capacitor,
 | v0.2.4 | Confirmar lo escrito con ✓ (tocar fuera de una celda que tenía algo pregunta Confirmar o Cancelar) y reordenar registros y columnas del Reporte arrastrando |
 | v0.2.5 | Al escribir una fórmula, tocar otra hoja u otra planilla deja elegir ahí la celda o el rango; fórmulas con otra planilla (`'[Planilla]Hoja'!A1`) |
 | v0.2.6 | Las fórmulas con otra planilla siguen andando y se corrigen solas al renombrar la planilla o la hoja; mover celdas arrastrando desde el borde de lo elegido (como Excel y Google Sheets) |
+| v0.3.0 | Aviso de versión nueva con la app abierta (al abrir, al volver y cada 30 min) en la web, la web instalada y el APK; la web recarga sola al abrir con una copia vieja; el APK baja e instala la nueva |
+| v0.3.1 | Copiar el texto elegido de una fórmula (escribiendo en la celda) con Copiar/Cortar de la app lo pega tal cual, sin correr las referencias; Pegar escribiendo inserta en el cursor |
