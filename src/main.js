@@ -5638,6 +5638,7 @@ async function openFile(f) {
   histRecord();
   if (sheet && f.id !== sheet.id) await flushNow();
   sheet = normalize(f);
+  if (ceIs(f.id)) ceSet(ceGet().filter((x) => x !== f.id)); // v0.3.5: abrirla (de donde sea) la saca de las cerradas
   try { localStorage.setItem(LAST_KEY, f.id); } catch { /* nada */ }
   brushStop(false);
   enterSheet();
@@ -6017,7 +6018,9 @@ async function showFiles() {
 const ROLE_TXT = { owner: 'Dueño', edit: 'Puede editar', view: 'Solo puede ver' };
 const personas = (n) => `${n} ${n === 1 ? 'persona' : 'personas'}`;
 async function renderFiles() {
-  const files = await listFiles();
+  const all = await listFiles();
+  const files = all.filter((f) => !ceFuera(f.id)); // v0.3.5: las cerradas van aparte (botón al final)
+  const nCe = all.length - files.length;
   const info = nubeInfo();
   const item = (f) => {
     const n = Object.keys(f.cells || {}).length;
@@ -6039,12 +6042,13 @@ async function renderFiles() {
     const withMe = files.filter((f) => info.ids.has(f.id) && other(f));
     const here = files.filter((f) => !info.ids.has(f.id) && !f.g);
     html = info.invites ? `<li class="file-inv"><button class="text-btn" id="files-invites" type="button">✉ ${info.invites === 1 ? 'Tenés 1 invitación' : `Tenés ${info.invites} invitaciones`} para ver planillas compartidas</button></li>` : '';
-    html += `<li class="file-sec">En tu cuenta</li>${mine.map(item).join('') || `<li class="file-empty">${info.synced ? 'Todavía no hay planillas en tu cuenta.' : 'Conectando con la nube…'}</li>`}`;
+    html += `<li class="file-sec">En tu cuenta</li>${mine.map(item).join('') || `<li class="file-empty">${!info.synced ? 'Conectando con la nube…' : all.some((f) => info.ids.has(f.id) && !other(f)) ? 'Las planillas de tu cuenta están cerradas.' : 'Todavía no hay planillas en tu cuenta.'}</li>`}`;
     if (withMe.length) html += `<li class="file-sec">Compartidas conmigo</li>${withMe.map(item).join('')}`;
     if (here.length) html += `<li class="file-sec">Solo en este dispositivo</li>${here.map(item).join('')}`;
   } else html = files.filter((f) => !f.g).map(item).join('');
   const gfiles = files.filter((f) => f.g); // v0.0.32
   if (gfiles.length) html += `<li class="file-sec">Hojas de Google</li>${gfiles.map(item).join('')}`;
+  if (nCe) html += `<li class="file-inv"><button class="text-btn" id="files-cerradas" type="button">Planillas cerradas (${nCe})…</button></li>`; // v0.3.5
   $('file-list').innerHTML = html;
   let note;
   if (info) {
@@ -6062,6 +6066,8 @@ async function renderFiles() {
   showFiles.list = files;
   const inv = $('files-invites');
   if (inv) inv.addEventListener('click', showInvites);
+  const ceB = $('files-cerradas');
+  if (ceB) ceB.addEventListener('click', showCerradas);
 }
 function hideFiles() { $('files').hidden = true; }
 $('btn-files').addEventListener('click', showFiles);
@@ -6093,6 +6099,7 @@ function fileMenu(f) {
   showMenu(f.name, [
     { label: 'Abrir', fn: async () => { hideFiles(); if (f.id !== sheet.id) await openFile(await getFile(f.id) || f); } },
     ocItem(f), // v0.2.3
+    ceItem(f), // v0.3.5
     ...(role === 'owner' ? [{ label: 'Compartir…', fn: () => showShare(f.id) }] : role ? [{ label: 'Personas con acceso…', fn: () => showShare(f.id) }] : []),
     ...(role === 'view' ? [] : [{ label: 'Renombrar', fn: () => renameFile(f) }]),
     { label: role && role !== 'owner' ? 'Duplicar (copia tuya)' : 'Duplicar', fn: () => duplicateFile(f) },
@@ -6135,24 +6142,25 @@ function uploadFile(f) {
   renderFiles();
   snack(`"${f.name}" se sube a tu cuenta`);
 }
-async function removeFile(f) {
+async function removeFile(f, after = null) { // after (v0.3.5): a dónde volver en vez de Mis planillas
   const role = myRole(f.id);
   const sh = nubeInfo()?.shared.get(f.id);
   const leaving = role && role !== 'owner';
   const text = leaving ? 'Deja de aparecer en tus planillas (en todos tus dispositivos). Para los demás sigue igual. Para volver, el dueño te tiene que invitar de nuevo.'
     : nubeIsAccount(f.id) ? `Se borra de tu cuenta y de todos tus dispositivos${sh ? `, y también para las ${personas(sh.n - 1)} con quienes la compartiste` : ''}. No se puede deshacer.` : 'Se borra de este dispositivo. No se puede deshacer.';
   const ok = await ask({ title: leaving ? `¿Salir de "${f.name}"?` : `¿Borrar "${f.name}"?`, text, ok: leaving ? 'Salir' : 'Borrar', danger: true });
-  if (!ok) return;
+  if (!ok) { if (after) await after(); return; }
   if (sheet && f.id === sheet.id) { clearTimeout(saveTimer); dirty = false; await saving; }
   await deleteFile(f.id);
   if (sheet && f.id === sheet.id) {
     const rest = await listFiles();
-    const next = rest[0] || blankFile(nextName(rest));
-    if (!rest.length) await addFile(next);
+    const next = rest.find((x) => !ceIs(x.id)) || blankFile(nextName(rest)); // v0.3.5: no una cerrada
+    if (!rest.includes(next)) await addFile(next);
     sheet = null;
     await openFile(next);
   }
-  await showFiles();
+  ceSet(ceGet().filter((x) => x !== f.id));
+  await (after || showFiles)();
   snack(leaving ? `Saliste de "${f.name}"` : `"${f.name}" borrada`);
 }
 
@@ -6291,6 +6299,8 @@ $('btn-file-menu').addEventListener('click', () => {
     '-',
     { label: 'Importar .xlsx o .csv…', fn: pickImport },
     { label: 'Mis planillas', fn: showFiles },
+    { label: 'Cerrar esta planilla', fn: () => cerrarPlanilla(sheet.id) }, // v0.3.5
+    { label: `Abrir cerradas…${ceN() ? ` (${ceN()})` : ''}`, fn: showCerradas },
     ...(ixShown() ? [{ label: 'Índice de planillas', fn: openIndice }] : []),
     '-',
     { label: despejado ? 'Volver a ver las áreas de la pantalla' : 'Despejar «Visual» de pantalla', fn: () => setDespejado(!despejado) },
@@ -7012,7 +7022,7 @@ function paintFileBar(scroll = false) {
   if (!flFiles.has(sheet.id)) flFiles.set(sheet.id, { n: sheet.name, c: sheet.created || Date.now(), g: !!sheet.g });
   const all = ordenar(flFiles.entries()); // orden propio de la tira (v0.0.35; sin él, el de creación)
   const list = all.filter(([id]) => ocVisible(id)); // v0.2.3: sin las ocultas (la abierta se ve igual, marcada)
-  const nOc = all.length - all.filter(([id]) => !ocIs(id)).length;
+  const nOc = all.filter(([id]) => ocIs(id) && !ceFuera(id)).length;
   const box = fileBar.querySelector('.fl-tabs'); const left = box ? box.scrollLeft : 0;
   fileBar.hidden = false;
   const seq = fileSeq(list); const fi = seq.indexOf(ixOpen ? '#idx' : sheet.id);
@@ -7836,7 +7846,7 @@ if (fileBar) {
 function ocGet() { try { const a = JSON.parse(localStorage.getItem('planillas-ocultas')); return Array.isArray(a) ? a : []; } catch { return []; } }
 function ocSet(ids) { try { localStorage.setItem('planillas-ocultas', JSON.stringify([...new Set(ids)])); } catch { /* nada */ } }
 const ocIs = (id) => ocGet().includes(id);
-const ocVisible = (id) => !ocIs(id) || (!!sheet && id === sheet.id && !ixOpen);
+const ocVisible = (id) => !ceFuera(id) && (!ocIs(id) || (!!sheet && id === sheet.id && !ixOpen)); // v0.3.5: ni las cerradas
 const ocName = (id) => (sheet && id === sheet.id ? sheet.name : (flFiles.get(id) || {}).n || (ixFiles.find((f) => f.id === id) || {}).name || '');
 function ocRepaint() { paintFileBar(); if (ixOpen) ixPaint(); if (ocDlg) drawOcultas(); }
 // Ocultar (true) o mostrar (false) varias; con Deshacer
@@ -7862,7 +7872,7 @@ function showOcultas() {
   box.addEventListener('click', async (e) => {
     const b = e.target.closest('button');
     if (!b) return;
-    if (b.dataset.act === 'todas') { const ids = ocGet().filter((x) => flFiles.has(x)); if (ids.length) ocApply(ids, false, ids.length === 1 ? 'Se ve otra vez la planilla oculta' : `Se ven otra vez las ${ids.length} planillas ocultas`); return; }
+    if (b.dataset.act === 'todas') { const ids = ocGet().filter((x) => flFiles.has(x) && !ceFuera(x)); if (ids.length) ocApply(ids, false, ids.length === 1 ? 'Se ve otra vez la planilla oculta' : `Se ven otra vez las ${ids.length} planillas ocultas`); return; }
     const id = b.closest('[data-id]') && b.closest('[data-id]').dataset.id;
     if (!id) return;
     if (b.dataset.act === 'oc') { ocToggle(id); return; }
@@ -7880,7 +7890,7 @@ function showOcultas() {
 function drawOcultas() {
   const box = $('oc-box');
   if (!box || !box.isConnected || $('dialog').hidden) { ocDlg = false; return; }
-  const all = ordenar(flFiles.entries());
+  const all = ordenar(flFiles.entries()).filter(([id]) => !ceFuera(id)); // v0.3.5
   const oc = all.filter(([id]) => ocIs(id)); const vis = all.filter(([id]) => !ocIs(id));
   const row = ([id], hidden) => `<div class="oc-row${hidden ? ' oc-on' : ''}" data-id="${esc(id)}">`
     + `<button type="button" class="oc-n" data-act="abrir" title="Abrir">${esc(ocName(id))}${sheet && id === sheet.id ? ' <small>(abierta)</small>' : ''}</button>`
@@ -7888,6 +7898,81 @@ function drawOcultas() {
   box.innerHTML = `<p class="oc-t">${oc.length ? `${oc.length === 1 ? '1 planilla oculta' : `${oc.length} planillas ocultas`} en la tira de arriba. Siguen en Mis planillas y en el Índice; no se borra nada.` : 'No hay planillas ocultas.'}</p>`
     + (oc.length ? `<div class="oc-sec">Ocultas</div>${oc.map((x) => row(x, true)).join('')}${oc.length > 1 ? '<button type="button" class="text-btn oc-all" data-act="todas">Mostrar todas</button>' : ''}` : '')
     + (vis.length ? `<div class="oc-sec">En la tira</div>${vis.map((x) => row(x, false)).join('')}` : '');
+}
+
+// ---------- Planillas cerradas (v0.3.5) ----------
+// Para las que no se van a usar más, sin borrarlas: «Cerrar planilla» (menú de su pestaña, Mis planillas o ⋮) la saca de
+// la tira, de las flechas ◀ ▶, de «N ocultas», del Índice y de la lista de Mis planillas. Se vuelven a abrir desde la
+// ventanita «Planillas cerradas» (⋮ → Abrir cerradas…, o el botón al final de Mis planillas), donde también se pueden
+// borrar. Abrirla de cualquier forma (openFile) la saca de las cerradas. Nada cambia en la planilla: se sigue
+// sincronizando y las fórmulas de otras que la usan siguen andando (flFiles la conserva).
+// Es de cada dispositivo, como las ocultas: planillas-cerradas = [ids]. Los ids que hoy no están en el dispositivo se
+// conservan (al cerrar sesión las de la cuenta se van y al volver a entrar tienen que seguir cerradas).
+function ceGet() { try { const a = JSON.parse(localStorage.getItem('planillas-cerradas')); return Array.isArray(a) ? a : []; } catch { return []; } }
+function ceSet(ids) { try { localStorage.setItem('planillas-cerradas', JSON.stringify([...new Set(ids)])); } catch { /* nada */ } }
+function ceIs(id) { return ceGet().includes(id); }
+function ceFuera(id) { return ceIs(id) && !(sheet && id === sheet.id); } // cerrada y no abierta acá (otra ventana la pudo cerrar)
+const ceN = () => ceGet().filter((id) => flFiles.has(id) && ceFuera(id)).length;
+const ceItem = (f) => ({ label: 'Cerrar planilla', fn: () => cerrarPlanilla(f.id) });
+async function ceRepaint() {
+  paintFileBar();
+  if (ixOpen) { await ixLoad(); ixPaint(); }
+  if (filesOpen()) await renderFiles();
+}
+async function cerrarPlanilla(id) {
+  const n = ocName(id); const era = !!sheet && id === sheet.id; const eraOc = ocIs(id);
+  if (era) {
+    // Pasa a la de al lado en la tira; si no hay, a una oculta; si no queda ninguna, a una nueva
+    const seq = fileSeq().filter((x) => x !== '#idx'); const i = seq.indexOf(id);
+    const rest = (await listFiles()).filter((x) => x.id !== id);
+    const cand = [seq[i + 1], seq[i - 1], ...rest.map((x) => x.id)].filter((x) => x && x !== id && !ceIs(x));
+    let next = null;
+    for (const x of cand) { next = await getFile(x); if (next) break; } // eslint-disable-line no-await-in-loop
+    if (!next) { next = blankFile(nextName([...rest, { name: n }])); await addFile(next); }
+    await openFile(next);
+  }
+  ceSet([...ceGet(), id]);
+  if (eraOc) ocSet(ocGet().filter((x) => x !== id)); // al abrirla otra vez, se ve en la tira
+  await ceRepaint();
+  snack(`«${n}» cerrada (⋮ → Abrir cerradas…)`, 'Deshacer', async () => {
+    ceSet(ceGet().filter((x) => x !== id));
+    if (eraOc) ocSet([...ocGet(), id]);
+    const f = era ? await getFile(id) : null;
+    if (f) await openFile(f);
+    await ceRepaint();
+  });
+}
+// Ventanita: las cerradas (la última modificada primero), con buscador; tocar una la abre
+async function showCerradas() {
+  const info = nubeInfo();
+  const list = (await listFiles()).filter((f) => ceFuera(f.id));
+  openDialog('Planillas cerradas', list.length
+    ? `<p class="oc-t">Tocá una para abrirla: vuelve a la tira de arriba.</p><input id="ce-q" class="dialog-input" type="search" placeholder="Buscar por nombre" aria-label="Buscar entre las cerradas" autocomplete="off"><div id="ce-box"></div>`
+    : '<p class="oc-t">No hay planillas cerradas. Para cerrar una: tocá su pestaña → Cerrar planilla.</p>', [{ label: 'Listo', primary: true }]);
+  if (!list.length) return;
+  const box = $('ce-box'); const q = $('ce-q');
+  const quitar = (f) => { const r = myRole(f.id); return f.g ? 'Quitar' : r && r !== 'owner' ? 'Salir' : 'Borrar'; };
+  const draw = () => {
+    const t = ixFold(q.value.trim());
+    const rows = list.filter((f) => !t || ixFold(f.name).includes(t));
+    box.innerHTML = rows.map((f) => `<div class="oc-row" data-id="${esc(f.id)}">`
+      + `<button type="button" class="oc-n ce-n" data-act="abrir" title="Abrir"><b>${esc(f.name)}</b><small>${esc(formatDate(f.updated))} · ${esc(ixLoc(f, info))}</small></button>`
+      + `<button type="button" class="text-btn oc-b danger" data-act="borrar" aria-label="${quitar(f)} ${esc(f.name)}">${quitar(f)}</button></div>`).join('')
+      || '<p class="oc-t">Ninguna cerrada tiene ese nombre.</p>';
+  };
+  draw();
+  q.addEventListener('input', draw);
+  box.addEventListener('click', async (e) => {
+    const b = e.target.closest('button');
+    const f = b && list.find((x) => x.id === b.closest('[data-id]').dataset.id);
+    if (!f) return;
+    if (b.dataset.act === 'borrar') { await (f.g ? removeGFile : removeFile)(f, async () => { await ceRepaint(); await showCerradas(); }); return; }
+    closeDialog(); closeMenu();
+    const full = await getFile(f.id);
+    if (!full) { snack('Esa planilla ya no está en este dispositivo'); return; }
+    hideFiles();
+    await openFile(full);
+  });
 }
 
 // ---------- Índice de planillas (v0.0.35) ----------
@@ -7928,7 +8013,7 @@ function ixLoc(f, info) {
 }
 async function ixLoad() {
   if (sheet) await flushNow();
-  const files = await listFiles();
+  const files = (await listFiles()).filter((f) => !ceFuera(f.id)); // v0.3.5: sin las cerradas
   const info = nubeInfo();
   ixFiles = files.map((f) => ({ id: f.id, name: f.name, created: f.created || f.updated || 0, updated: f.updated || 0, nh: countHojas(f), loc: ixLoc(f, info), ro: myRole(f.id) === 'view', g: !!f.g }));
   for (const f of ixFiles) { const x = flFiles.get(f.id); if (!x || x.n !== f.name) flFiles.set(f.id, { n: f.name, c: (x && x.c) || f.created, g: f.g }); }
@@ -8224,7 +8309,7 @@ async function start() {
   let last = null;
   try { last = localStorage.getItem(LAST_KEY); legacyView = localStorage.getItem(VIEW_KEY) === 'ficha' ? 'ficha' : 'tabla'; } catch { /* nada */ }
   fileBarInit(files); // tira de planillas (v0.0.34)
-  let f = files.find((x) => x.id === last) || files[0];
+  let f = files.find((x) => x.id === last) || files.find((x) => !ceIs(x.id)) || files[0]; // v0.3.5: no una cerrada
   if (!f) f = await firstFile();
   await openFile(f);
   started = true;
@@ -8256,8 +8341,8 @@ async function openOther(msg) {
   clearTimeout(saveTimer); dirty = false;
   await saving;
   const rest = await listFiles();
-  const next = rest[0] || blankFile(nextName(rest));
-  if (!rest.length) await addFile(next);
+  const next = rest.find((x) => !ceIs(x.id)) || blankFile(nextName(rest)); // v0.3.5: no una cerrada
+  if (!rest.includes(next)) await addFile(next);
   sheet = null;
   await openFile(next);
   if (msg) snack(msg);
@@ -8428,6 +8513,7 @@ function gFileMenu(f) {
   showMenu(f.name, [
     { label: 'Abrir', fn: async () => { hideFiles(); if (!sheet || f.id !== sheet.id) await openFile(await getFile(f.id) || f); } },
     ocItem(f), // v0.2.3
+    ceItem(f), // v0.3.5
     { label: 'Abrir en Google Sheets', fn: () => window.open(gUrl(f.g), '_blank') },
     { label: 'Renombrar (solo en la app)', fn: () => renameFile(f) },
     { label: 'Duplicar (copia común de la app)', fn: () => duplicateFile(f) },
@@ -8437,15 +8523,16 @@ function gFileMenu(f) {
     { label: 'Quitar de la lista', fn: () => removeGFile(f), danger: true },
   ]);
 }
-async function removeGFile(f) {
+async function removeGFile(f, after = null) {
   const ok = await ask({ title: `¿Quitar "${f.name}"?`, text: 'Deja de estar en Mis planillas de este dispositivo. La hoja sigue igual en Google Drive (para volver: «Abrir hoja de Google…»). Lo escrito que todavía no se mandó a Google se pierde.', ok: 'Quitar', danger: true });
-  if (!ok) return;
+  if (!ok) { if (after) await after(); return; }
   const open = sheet && f.id === sheet.id;
   if (open) { clearTimeout(saveTimer); dirty = false; await saving; if (gs) gs.watch(null); }
   await deleteFile(f.id, true);
   try { localStorage.removeItem(`planillas-g-${f.id}`); } catch { /* nada */ }
   if (open) await openOther();
-  await showFiles();
+  ceSet(ceGet().filter((x) => x !== f.id));
+  await (after || showFiles)();
   snack(`"${f.name}" quitada de la lista (sigue en Google Drive)`);
 }
 

@@ -1026,3 +1026,11 @@ body.xr-on .grid td[data-r] { cursor: crosshair; }
 .grid td.mv.mv-b { --m-b: inset 0 -2px 0 #1A73E8; }
 .grid td.mv.mv-l { --m-l: inset 2px 0 0 #1A73E8; }
 .grid td.mv.mv-r { --m-r: inset -2px 0 0 #1A73E8; }
+
+/* ---------- v0.3.5 ---------- */
+/* Planillas cerradas: nombre y, debajo, última modificación y ubicación */
+#ce-box { min-width: min(330px, 80vw); margin-top: 8px; }
+.ce-n { white-space: normal; }
+.ce-n b, .ce-n small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ce-n b { font-weight: 600; }
+.ce-n small { font-size: 12.5px; margin-top: 2px; }
