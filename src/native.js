@@ -105,6 +105,18 @@ export async function clipboardRead() {
   }
   try { return await navigator.clipboard.readText(); } catch { return null; }
 }
+// v0.3.4: la versión «con formato» (HTML) del portapapeles, para armar las tablas copiadas de ANote..., páginas web,
+// Word o Google Docs, que en el texto ponen una celda por renglón. Solo en la web (el plugin del APK lee solo texto);
+// null si el navegador no la da (sin permiso, navegador viejo o no hay HTML).
+export async function clipboardReadHtml() {
+  if (isNative || !navigator.clipboard?.read) return null;
+  try {
+    for (const it of await navigator.clipboard.read()) {
+      if (it.types.includes('text/html')) return await (await it.getType('text/html')).text();
+    }
+  } catch { /* sin permiso */ }
+  return null;
+}
 
 // Enviar un link (v0.0.12): en Android, el menú «Compartir» del sistema (@capacitor/share, ya instalado); en la web,
 // navigator.share si está (celulares). Devuelve false si no hay cómo (la PC: queda «Copiar link»).

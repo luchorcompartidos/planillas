@@ -4,6 +4,7 @@
 > El detalle completo de cada versión (pruebas, decisiones, datos técnicos) sigue en `DESARROLLO-TECNICO.md`, secciones A a E. Changelog público: las Releases de GitHub.
 
 ## Historial (resumido; completo en `DESARROLLO-TECNICO.md`, sección E)
+- v0.3.4 (2026-12-21) — Pegar una tabla que viene con formato (ANote..., páginas web, Word, Google Docs) la arma en celdas contiguas aunque el texto común traiga una celda por renglón; Excel, Sheets y lo copiado en la app, igual que antes.
 - v0.3.3 (2026-12-18) — Ctrl + clic sobre una celda ya elegida (o el encabezado de una columna/fila ya elegida entera) la saca de la selección, como Excel 365; la última que queda no se saca.
 - v0.3.2 (2026-12-18) — Copiar texto con el navegador (Ctrl+C en la barra, clic derecho → Copiar, menú de Android) olvida la celda copiada antes: el botón Pegar ya no la usa cuando el navegador no deja leer el portapapeles (seguía fallando en Windows).
 - v0.3.1 (2026-12-18) — Copiar texto elegido en la barra de fórmula (o en la celda, escribiendo) con Copiar/Cortar de la app lo pega tal cual en otra celda, sin correr las referencias; Pegar escribiendo inserta en el cursor. Copiar la celda sigue corriéndolas, como Excel.

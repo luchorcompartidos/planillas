@@ -45,7 +45,7 @@
 import './styles.css';
 import { APP_VERSION, CHANGELOG_URL, getLatestRelease, isNewer, formatDate } from './version.js';
 import {
-  initNative, isNative, setStatusBar, minimizeApp, deviceInfo, deliverFile, clipboardWrite, clipboardRead, canShareText, shareText, onAppLink,
+  initNative, isNative, setStatusBar, minimizeApp, deviceInfo, deliverFile, clipboardWrite, clipboardRead, clipboardReadHtml, canShareText, shareText, onAppLink,
   apkUpdater, onAppResume,
 } from './native.js';
 import { createUpdater, UPDATE_PREF_KEY, UPDATE_MODES, INTERVAL as UPDATE_INTERVAL } from './actualizar.js';
@@ -2506,6 +2506,58 @@ function parseTsv(text) {
   rows[rows.length - 1].push(f);
   return rows;
 }
+// v0.3.4: tabla de la versión «con formato» (HTML) de lo copiado → texto con tabulaciones (lo que entiende parseTsv).
+// Se usa solo si el texto común no trae ya la misma tabla: Excel, Google Sheets y ANote... (desde la v0.8.3) mandan
+// las dos iguales y se sigue usando el texto; lo copiado de ANote... viejo, páginas web, Word o Google Docs trae en
+// el texto una celda por renglón, y sin esto quedaba todo en una columna. Celdas combinadas: el valor en la de arriba a
+// la izquierda y las demás vacías (como Excel). Lo copiado en la misma app se sigue pegando con su formato.
+function htmlTableRows(html) {
+  if (!html || !/<table/i.test(html) || typeof DOMParser === 'undefined') return null;
+  let t;
+  try { t = new DOMParser().parseFromString(html, 'text/html').querySelector('table'); } catch { return null; }
+  if (!t) return null;
+  const out = []; const taken = [];
+  const txt = (td) => {
+    const c = td.cloneNode(true);
+    c.querySelectorAll('br').forEach((b) => b.replaceWith('\n'));
+    c.querySelectorAll('p, div, li, h1, h2, h3, h4, h5, h6, tr').forEach((b) => b.append('\n'));
+    c.querySelectorAll('style, script').forEach((b) => b.remove());
+    const lines = c.textContent.split('\n').map((l) => l.replace(/[\s\u00a0]+/g, ' ').trim());
+    while (lines.length && !lines[0]) lines.shift();
+    while (lines.length && !lines[lines.length - 1]) lines.pop();
+    return lines.join('\n');
+  };
+  const rows = [...t.rows].filter((tr) => tr.closest('table') === t);
+  rows.forEach((tr, r) => {
+    out[r] = out[r] || []; taken[r] = taken[r] || [];
+    let c = 0;
+    for (const td of tr.cells) {
+      while (taken[r][c]) c++;
+      const rs = Math.max(1, Math.min(1000, +td.rowSpan || 1)); const cs = Math.max(1, Math.min(702, +td.colSpan || 1));
+      for (let i = 0; i < rs; i++) {
+        out[r + i] = out[r + i] || []; taken[r + i] = taken[r + i] || [];
+        for (let j = 0; j < cs; j++) { out[r + i][c + j] = i || j ? '' : txt(td); taken[r + i][c + j] = true; }
+      }
+      c += cs;
+    }
+  });
+  const res = out.slice(0, rows.length);
+  const w = Math.max(0, ...res.map((x) => x.length));
+  if (!res.length || !w) return null;
+  return res.map((x) => Array.from({ length: w }, (_, j) => (x[j] == null ? '' : x[j])));
+}
+// Texto a pegar: el común, o la tabla del HTML convertida a tabulaciones cuando el común no la trae
+function clipTableText(text, html) {
+  if (!html) return text;
+  if (clip && text && sameText(text, clip.text)) return text;
+  const rows = htmlTableRows(html);
+  if (!rows || rows.length * rows[0].length < 2) return text;
+  if (text) {
+    const v = parseTsv(text);
+    if (v.length === rows.length && Math.max(...v.map((x) => x.length)) === rows[0].length) return text;
+  }
+  return toTsv(rows);
+}
 const sameText = (a, b) => String(a).replace(/\r\n?/g, '\n').replace(/\n$/, '') === String(b).replace(/\r\n?/g, '\n').replace(/\n$/, '');
 // Achica el rango a lo que tiene datos (una columna entera de 10000 filas no hace falta copiarla toda)
 function usedRect(R) {
@@ -2618,7 +2670,10 @@ async function pasteSel(textFromEvent, mode = 'all', { label: label0 = null } = 
   commit();
   if (isRO()) { roNotice(); return; }
   let text = textFromEvent;
-  if (text == null) text = await clipboardRead();
+  if (text == null) {
+    text = await clipboardRead();
+    if (text != null) text = clipTableText(text, await clipboardReadHtml()); // v0.3.4: tablas copiadas con formato
+  }
   let src;
   if (clip && (text == null || text === '' || sameText(text, clip.text))) src = clip; // de la app: con formato
   else if (text) src = { vals: parseTsv(text), sty: null, cut: null };
@@ -2729,7 +2784,7 @@ for (const t of ['copy', 'cut']) {
 document.addEventListener('paste', (e) => {
   if (!gridHasFocus() || !e.clipboardData) return;
   e.preventDefault();
-  pasteSel(e.clipboardData.getData('text/plain'));
+  pasteSel(clipTableText(e.clipboardData.getData('text/plain'), e.clipboardData.getData('text/html'))); // v0.3.4
 });
 
 // ---------- Rellenar (paso 4b-2, v0.0.23) ----------
